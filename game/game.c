@@ -921,11 +921,11 @@ static uint8_t classify_item_kind(uint8_t ent_type, uint8_t id)
         return 0u; /* energy */
     if (id == 2u)
         return 1u; /* shield */
-    if (id == 3u || (id >= 12u && id <= 16u))
-        return 4u; /* primary weapon / laser / quad */
-    if (id == 10u || id == 11u || (id >= 17u && id <= 21u))
-        return 5u; /* secondary missiles / prox bombs */
-    return 6u;     /* extra life / vulcan ammo / cloak / invuln */
+    if (id == 3u || (id >= 12u && id <= 16u) || id == 28u || (id >= 32u && id <= 35u))
+        return 4u; /* primary weapon / laser / quad / D2 primary */
+    if (id == 10u || id == 11u || (id >= 17u && id <= 21u) || (id >= 38u && id <= 45u))
+        return 5u; /* secondary missiles / prox bombs / D2 secondary */
+    return 6u;     /* extra life / vulcan ammo / cloak / invuln / D2 equipment */
 }
 
 /* Bounded BFS over open portals to propagate noise / hit awareness to robots. */
@@ -1220,11 +1220,23 @@ static d64_vec3 rand_unit_dir(uint32_t *seed)
 static void spawn_robot_debris(const d64_robot_t *r, uint32_t seed)
 {
     const d64_mesh_bank_t *mb = d64_res_meshes();
-    uint8_t mesh_id = (r->ent_type == D64_ENT_REACTOR)
-                          ? (uint8_t)D64_MESH_REACTOR
-                          : (uint8_t)((r->type < D64_ROB_COUNT) ? r->type : 0u);
+    const d64_robot_bank_t *rb = d64_res_robot_defs();
+    const d64_manifest_hdr_t *mf = d64_res_manifest();
+    uint8_t mesh_id = 0u;
     uint8_t n_submodels = 1u;
     uint8_t count, k;
+
+    if (r->ent_type == D64_ENT_REACTOR) {
+        mesh_id = (uint8_t)D64_MESH_REACTOR;
+        if (mf && (mf->flags & D64_GAME_FLAG_D2) && r->type < 8u && mf->reactor_meshes[r->type] > 0u)
+            mesh_id = mf->reactor_meshes[r->type];
+    } else if (rb && rb->loaded && rb->hdr && r->type < rb->hdr->count) {
+        mesh_id = rb->defs[r->type].mesh_id;
+    } else if (r->type < D64_ROB_COUNT) {
+        mesh_id = r->type;
+    }
+    if (mb && mb->loaded && mb->hdr && mesh_id >= mb->hdr->count)
+        mesh_id = 0u;
 
     if (mb && mb->loaded && mb->hdr && mesh_id < mb->hdr->count &&
         mb->entries[mesh_id].n_submodels > 0u) {
@@ -1434,20 +1446,22 @@ void d64_game_start_match(const d64_level_view_t *lvl, const d64_match_t *match)
         uint16_t nmc = lvl->hdr->nmatcens > D64_MAX_MATCENS ? D64_MAX_MATCENS : lvl->hdr->nmatcens;
         for (i = 0u; i < nmc; ++i) {
             d64_matcen_t *mc = &gs->matcens[gs->nmatcens++];
-            mc->robot_flags = lvl->matcens[i].robot_flags;
-            mc->seg         = lvl->matcens[i].segnum;
-            mc->timer       = 0u;
-            mc->active      = 0u;
-            mc->remaining   = 0u;
-            mc->robot_type  = k_mc_types[(gs->level_index + i) % 6u];
+            mc->robot_flags    = lvl->matcens[i].robot_flags;
+            mc->robot_flags_hi = lvl->matcens[i].robot_flags_hi;
+            mc->seg            = lvl->matcens[i].segnum;
+            mc->timer          = 0u;
+            mc->active         = 0u;
+            mc->remaining      = 0u;
+            mc->robot_type     = k_mc_types[(gs->level_index + i) % 6u];
         }
     } else {
         for (i = 0u; i < lvl->hdr->nsegs && gs->nmatcens < D64_MAX_MATCENS; ++i) {
             if (lvl->segs[i].flags & D64_SEG_FLAG_MATCEN) {
                 d64_matcen_t *mc = &gs->matcens[gs->nmatcens++];
                 uint8_t rt = k_mc_types[(gs->level_index + gs->nmatcens) % 6u];
-                mc->robot_flags = 1u << rt;
-                mc->seg         = i;
+                mc->robot_flags    = 1u << rt;
+                mc->robot_flags_hi = 0u;
+                mc->seg            = i;
                 mc->timer       = 0u;
                 mc->active      = 0u;
                 mc->remaining   = 0u;
@@ -2458,6 +2472,100 @@ static void collect_item(d64_ship_t *sh, d64_item_t *it, unsigned p)
         sh->invuln_ticks = 600u;
         d64_game_notify("INVULNERABILITY!");
         break;
+    /* Descent 2 powerups (28..47): graceful Phase 1 mapping */
+    case 28u: /* Super Laser */
+        if (sh->laser_level < 4u) sh->laser_level++;
+        sh->energy = (int16_t)(sh->energy + 15 > 200 ? 200 : sh->energy + 15);
+        d64_game_notify("SUPER LASER BOOST!");
+        break;
+    case 29u: /* Ammo Rack */
+        sh->vulcan_ammo = (uint16_t)(sh->vulcan_ammo + 100u > 999u ? 999u : sh->vulcan_ammo + 100u);
+        sh->sec_ammo[D64_SEC_CONCUSSION] = (uint8_t)(sh->sec_ammo[D64_SEC_CONCUSSION] + 4u > 20u ? 20u : sh->sec_ammo[D64_SEC_CONCUSSION] + 4u);
+        sh->score += 250u;
+        d64_game_notify("AMMO RACK!");
+        break;
+    case 30u: /* Afterburner */
+        sh->energy = (int16_t)(sh->energy + 25 > 200 ? 200 : sh->energy + 25);
+        sh->score += 250u;
+        d64_game_notify("AFTERBURNER!");
+        break;
+    case 31u: /* Headlight */
+        sh->energy = (int16_t)(sh->energy + 20 > 200 ? 200 : sh->energy + 20);
+        sh->score += 250u;
+        d64_game_notify("HEADLIGHT!");
+        break;
+    case 32u: /* Gauss Cannon */
+        sh->primary_mask |= (uint8_t)(1u << D64_WP_VULCAN);
+        sh->vulcan_ammo = (uint16_t)(sh->vulcan_ammo + 100u > 999u ? 999u : sh->vulcan_ammo + 100u);
+        sh->weapon = D64_WP_VULCAN;
+        d64_game_notify("GAUSS CANNON!");
+        break;
+    case 33u: /* Helix Cannon */
+        sh->primary_mask |= (uint8_t)(1u << D64_WP_SPREADFIRE);
+        sh->energy = (int16_t)(sh->energy + 20 > 200 ? 200 : sh->energy + 20);
+        sh->weapon = D64_WP_SPREADFIRE;
+        d64_game_notify("HELIX CANNON!");
+        break;
+    case 34u: /* Phoenix Cannon */
+        sh->primary_mask |= (uint8_t)(1u << D64_WP_PLASMA);
+        sh->energy = (int16_t)(sh->energy + 20 > 200 ? 200 : sh->energy + 20);
+        sh->weapon = D64_WP_PLASMA;
+        d64_game_notify("PHOENIX CANNON!");
+        break;
+    case 35u: /* Omega Cannon */
+        sh->primary_mask |= (uint8_t)(1u << D64_WP_FUSION);
+        sh->energy = (int16_t)(sh->energy + 25 > 200 ? 200 : sh->energy + 25);
+        sh->weapon = D64_WP_FUSION;
+        d64_game_notify("OMEGA CANNON!");
+        break;
+    case 38u: /* Flash Missile x1 */
+        sh->sec_ammo[D64_SEC_CONCUSSION] = (uint8_t)(sh->sec_ammo[D64_SEC_CONCUSSION] + 1u > 20u ? 20u : sh->sec_ammo[D64_SEC_CONCUSSION] + 1u);
+        d64_game_notify("FLASH MISSILE!");
+        break;
+    case 39u: /* Flash Missile x4 */
+        sh->sec_ammo[D64_SEC_CONCUSSION] = (uint8_t)(sh->sec_ammo[D64_SEC_CONCUSSION] + 4u > 20u ? 20u : sh->sec_ammo[D64_SEC_CONCUSSION] + 4u);
+        d64_game_notify("FLASH MISSILE 4-PACK!");
+        break;
+    case 40u: /* Guided Missile x1 */
+        sh->sec_ammo[D64_SEC_HOMING] = (uint8_t)(sh->sec_ammo[D64_SEC_HOMING] + 1u > 20u ? 20u : sh->sec_ammo[D64_SEC_HOMING] + 1u);
+        sh->sec_weapon = D64_SEC_HOMING;
+        d64_game_notify("GUIDED MISSILE!");
+        break;
+    case 41u: /* Guided Missile x4 */
+        sh->sec_ammo[D64_SEC_HOMING] = (uint8_t)(sh->sec_ammo[D64_SEC_HOMING] + 4u > 20u ? 20u : sh->sec_ammo[D64_SEC_HOMING] + 4u);
+        sh->sec_weapon = D64_SEC_HOMING;
+        d64_game_notify("GUIDED MISSILE 4-PACK!");
+        break;
+    case 42u: /* Smart Mine x4 */
+        sh->sec_ammo[D64_SEC_PROX] = (uint8_t)(sh->sec_ammo[D64_SEC_PROX] + 4u > 20u ? 20u : sh->sec_ammo[D64_SEC_PROX] + 4u);
+        d64_game_notify("SMART MINES!");
+        break;
+    case 43u: /* Mercury Missile x1 */
+        sh->sec_ammo[D64_SEC_SMART] = (uint8_t)(sh->sec_ammo[D64_SEC_SMART] + 1u > 10u ? 10u : sh->sec_ammo[D64_SEC_SMART] + 1u);
+        sh->sec_weapon = D64_SEC_SMART;
+        d64_game_notify("MERCURY MISSILE!");
+        break;
+    case 44u: /* Mercury Missile x4 */
+        sh->sec_ammo[D64_SEC_SMART] = (uint8_t)(sh->sec_ammo[D64_SEC_SMART] + 4u > 10u ? 10u : sh->sec_ammo[D64_SEC_SMART] + 4u);
+        sh->sec_weapon = D64_SEC_SMART;
+        d64_game_notify("MERCURY MISSILE 4-PACK!");
+        break;
+    case 45u: /* Earthshaker Missile */
+        sh->sec_ammo[D64_SEC_MEGA] = (uint8_t)(sh->sec_ammo[D64_SEC_MEGA] + 1u > 10u ? 10u : sh->sec_ammo[D64_SEC_MEGA] + 1u);
+        sh->sec_weapon = D64_SEC_MEGA;
+        d64_game_notify("EARTHSHAKER MISSILE!");
+        break;
+    case 46u: /* Full Map */
+        sh->shields = (int16_t)(sh->shields + 12 > 200 ? 200 : sh->shields + 12);
+        sh->score += 500u;
+        d64_game_notify("FULL MAP!");
+        break;
+    case 47u: /* Energy-to-Shield Converter */
+        sh->shields = (int16_t)(sh->shields + 15 > 200 ? 200 : sh->shields + 15);
+        sh->energy  = (int16_t)(sh->energy  + 15 > 200 ? 200 : sh->energy  + 15);
+        sh->score += 250u;
+        d64_game_notify("ENERGY CONVERTER!");
+        break;
     default:
         sh->energy = (int16_t)(sh->energy + 15 > 200 ? 200 : sh->energy + 15);
         break;
@@ -2752,8 +2860,10 @@ static void damage_robot(const d64_level_view_t *lvl, d64_robot_t *bot, uint8_t 
             }
         } else if (bot->contains_type == D64_ENT_ROBOT) {
             /* Spider mini-spawn: spawn up to 2 fast mini-spiders into free robots[] slots. */
+            const d64_robot_bank_t *rb = d64_res_robot_defs();
+            uint32_t rob_cnt = (rb && rb->loaded && rb->hdr) ? rb->hdr->count : D64_ROB_COUNT;
             uint8_t nspawn = (bot->contains_count > 0u && bot->contains_count <= 2u) ? bot->contains_count : 2u;
-            uint8_t mtype  = (bot->contains_id < D64_ROB_COUNT) ? bot->contains_id : 14u;
+            uint8_t mtype  = (bot->contains_id < rob_cnt) ? bot->contains_id : 14u;
             uint8_t s;
             for (s = 0u; s < nspawn; ++s) {
                 uint16_t k;
@@ -2900,14 +3010,19 @@ static void apply_splash(const d64_level_view_t *lvl, uint8_t owner, d64_vec3 ce
 static uint8_t pick_matcen_robot_type(const d64_matcen_t *mc)
 {
     static const uint8_t k_mc_wave[5] = { 2u, 3u, 3u, 4u, 5u };
-    uint32_t mask = mc->robot_flags & ((1u << D64_ROB_COUNT) - 1u);
-    uint8_t list[D64_ROB_COUNT];
+    const d64_robot_bank_t *rb = d64_res_robot_defs();
+    uint32_t rob_cnt = (rb && rb->loaded && rb->hdr) ? rb->hdr->count : D64_ROB_COUNT;
+    uint8_t list[64];
     uint8_t n = 0u, b;
     uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
     uint8_t wave = k_mc_wave[diff];
     uint8_t idx;
-    for (b = 0u; b < D64_ROB_COUNT; ++b) {
-        if (mask & (1u << b))
+    if (rob_cnt > 64u)
+        rob_cnt = 64u;
+    for (b = 0u; b < (uint8_t)rob_cnt; ++b) {
+        uint32_t bit = (b < 32u) ? (mc->robot_flags & (1u << b))
+                                 : (mc->robot_flags_hi & (1u << (b - 32u)));
+        if (bit)
             list[n++] = b;
     }
     if (n == 0u)
@@ -4016,6 +4131,7 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                         int32_t dx, dy, dz;
                         int blocks = d64_door_blocks(gs, (uint8_t)d_idx);
                         if (!blocks && dr->state != 3u && dr->trig_kind != D64_TRIG_OPEN_DOORS) continue;
+                        if (dr->seg0 != sh->seg && dr->seg1 != sh->seg) continue;
                         dx = D64_F2I(sh->pos.x) - dr->center[0];
                         dy = D64_F2I(sh->pos.y) - dr->center[1];
                         dz = D64_F2I(sh->pos.z) - dr->center[2];

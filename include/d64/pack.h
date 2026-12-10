@@ -78,7 +78,8 @@ enum {
     D64_MESH_FUSION_INNER   = 35, /* Fusion Inner Core (POF[67]) */
     D64_MESH_HOMING         = 36, /* Homing Missile (POF[68]) */
     D64_MESH_SMART          = 37, /* Smart Missile (POF[69]) */
-    D64_MESH_COUNT          = 38
+    D64_MESH_COUNT          = 38, /* Canonical D1/base slot count */
+    D64_MESH_MAX            = 128 /* Max cooked DMSH slots (D2 appends 38..N-1) */
 };
 
 enum {
@@ -123,6 +124,7 @@ enum {
 };
 
 #define D64_ROB_COUNT 24u
+#define D64_ROB_MAX   72u
 #define D64_WPN_COUNT 30u
 #define D64_COLL_FLAG_LAVA 0x8000u
 
@@ -226,9 +228,13 @@ typedef struct {
     uint32_t level_count;
     uint32_t ui_count;
     uint32_t sfx_count;
-    uint32_t flags;       /* bit 0: cooked from real D1 data (else synth) */
-    uint32_t pad[10];
+    uint32_t flags;             /* bit 0: D1, bit 1: D2, bit 2: MIDI */
+    uint32_t reactor_mesh_base; /* D2: first appended reactor DMSH slot (0 = none) */
+    uint8_t  reactor_meshes[8]; /* D2: DMSH slot for reactor 0..7 (0 = D64_MESH_REACTOR) */
+    uint32_t pad[7];
 } d64_manifest_hdr_t;
+
+extern char d64_chk_manifest_hdr_size[(sizeof(d64_manifest_hdr_t) == 64u) ? 1 : -1];
 
 /* Precomputed planet-surface exterior exit metadata (152 bytes, big-endian on cart). */
 typedef struct {
@@ -379,9 +385,10 @@ typedef struct {
     uint8_t  pad0;
 } d64_door_spawn_t;
 
-/* Cooked robot materialization center record (8 bytes). */
+/* Cooked robot materialization center record (12 bytes). */
 typedef struct {
     uint32_t robot_flags;
+    uint32_t robot_flags_hi;
     uint16_t segnum;
     uint16_t pad;
 } d64_matcen_spawn_t;

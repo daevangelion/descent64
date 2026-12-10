@@ -7,6 +7,7 @@
  *   - docs/formats/rdl-rl2.md
  *   - docs/formats/pof-sprites-tables.md
  *   - docs/formats/shareware-d1.md
+ *   - docs/formats/d2-ham-pig-snd.md
  */
 #include "d64_formats.h"
 
@@ -314,12 +315,12 @@ int d64_hog_extract(const char *hog_path, const char *member_name,
  * 2. VGA6 Palette & Big-Endian RGBA5551 TLUT Conversion
  * ============================================================================ */
 
-int d64_pal_load_vga6_mem(const d64_hog_t *hog, uint8_t out_rgb[768])
+int d64_pal_load_named_mem(const d64_hog_t *hog, const char *pal_name, uint8_t out_rgb[768])
 {
-    if (!hog || !out_rgb)
+    if (!hog || !pal_name || !pal_name[0] || !out_rgb)
         return -1;
     size_t rlen = 0;
-    const uint8_t *raw = d64_hog_find(hog, "palette.256", &rlen);
+    const uint8_t *raw = d64_hog_find(hog, pal_name, &rlen);
     if (!raw || rlen < 768u)
         return -1;
     for (unsigned i = 0; i < 768u; ++i) {
@@ -328,6 +329,11 @@ int d64_pal_load_vga6_mem(const d64_hog_t *hog, uint8_t out_rgb[768])
         out_rgb[i] = (uint8_t)((v * 255u) / 63u);
     }
     return 0;
+}
+
+int d64_pal_load_vga6_mem(const d64_hog_t *hog, uint8_t out_rgb[768])
+{
+    return d64_pal_load_named_mem(hog, "palette.256", out_rgb);
 }
 
 #ifndef D64_WASM
@@ -456,6 +462,50 @@ int d64_pig_open_mem(const uint8_t *buf, size_t flen, d64_pig_t *out)
     if (!buf || flen < 8u || !out)
         return -1;
     memset(out, 0, sizeof(*out));
+
+    /* Descent 2 planet PIG ("PPIG" v2, 18-byte bitmap headers, no embedded sounds) */
+    if (flen >= 12u && memcmp(buf, "PPIG", 4) == 0) {
+        uint32_t ver = rd_u32_le(buf + 4u);
+        uint32_t nb  = rd_u32_le(buf + 8u);
+        if (ver != 2u || nb == 0u || nb > 16384u)
+            return -1;
+        size_t bm_table_off   = 12u;
+        size_t bm_table_bytes = (size_t)nb * 18u;
+        if (bm_table_bytes > flen - bm_table_off)
+            return -1;
+        size_t payload_base = bm_table_off + bm_table_bytes;
+
+        d64_pig_bm_hdr_t *bitmaps = (d64_pig_bm_hdr_t *)calloc(nb, sizeof(d64_pig_bm_hdr_t));
+        if (!bitmaps)
+            return -1;
+
+        for (uint32_t i = 0; i < nb; ++i) {
+            const uint8_t *e = buf + bm_table_off + (size_t)i * 18u;
+            d64_pig_bm_hdr_t *bm = &bitmaps[i];
+            memcpy(bm->name, e, 8);
+            bm->name[8]   = '\0';
+            bm->dflags    = e[8];
+            bm->width     = (uint16_t)((uint16_t)e[9]  + (((uint16_t)(e[11] & 0x0fu)) << 8));
+            bm->height    = (uint16_t)((uint16_t)e[10] + (((uint16_t)(e[11] & 0xf0u)) << 4));
+            bm->flags     = e[12];
+            bm->avg_color = e[13];
+            bm->rel_off   = rd_s32_le(e + 14);
+        }
+
+        out->file_data    = buf;
+        out->file_len     = flen;
+        out->owns_buf     = 0;
+        out->is_d2_ppig   = 1;
+        out->data_off     = 0u;
+        out->payload_base = payload_base;
+        out->ntex         = 0u;
+        out->textures     = NULL;
+        out->nbitmaps     = nb;
+        out->bitmaps      = bitmaps;
+        out->nsounds      = 0u;
+        out->sounds       = NULL;
+        return 0;
+    }
 
     uint32_t w0 = rd_u32_le(buf + 0);
     uint32_t w1 = rd_u32_le(buf + 4);
@@ -804,8 +854,166 @@ int d64_pig_extract_sfx(const d64_pig_t *pig, const char *name,
     return 0;
 }
 
+/* ============================================================================
+ * 4a. Descent 2 DSND v1 Sound Archive (DESCENT2.S11 / DESCENT2.S22)
+ * ============================================================================ */
+
+int d64_snd_open_mem(const uint8_t *buf, size_t flen, d64_snd_t *out)
+{
+    if (!buf || flen < 12u || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    if (memcmp(buf, "DSND", 4) != 0)
+        return -1;
+
+    uint32_t ver = rd_u32_le(buf + 4u);
+    uint32_t ns  = rd_u32_le(buf + 8u);
+    if (ver != 1u || ns > 4096u)
+        return -1;
+
+    size_t tbl_off   = 12u;
+    size_t tbl_bytes = (size_t)ns * 20u;
+    if (tbl_bytes > flen - tbl_off)
+        return -1;
+
+    d64_pig_snd_hdr_t *sounds = (d64_pig_snd_hdr_t *)calloc(ns > 0u ? ns : 1u, sizeof(d64_pig_snd_hdr_t));
+    if (!sounds)
+        return -1;
+
+    for (uint32_t i = 0; i < ns; ++i) {
+        const uint8_t *e = buf + tbl_off + (size_t)i * 20u;
+        d64_pig_snd_hdr_t *sn = &sounds[i];
+        memcpy(sn->name, e, 8);
+        sn->name[8]     = '\0';
+        sn->length      = rd_u32_le(e + 8u);
+        sn->data_length = rd_u32_le(e + 12u);
+        sn->offset      = rd_u32_le(e + 16u);
+    }
+
+    out->file_data    = buf;
+    out->file_len     = flen;
+    out->owns_buf     = 0;
+    out->payload_base = tbl_off + tbl_bytes;
+    out->nsounds      = ns;
+    out->sounds       = sounds;
+    return 0;
+}
+
+#ifndef D64_WASM
+int d64_snd_open(const char *snd_path, d64_snd_t *out)
+{
+    if (!snd_path || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+
+    FILE *f = fopen(snd_path, "rb");
+    if (!f)
+        return -1;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return -1;
+    }
+    long flen_l = ftell(f);
+    if (flen_l < 12 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return -1;
+    }
+    size_t flen = (size_t)flen_l;
+    uint8_t *buf = (uint8_t *)malloc(flen);
+    if (!buf) {
+        fclose(f);
+        return -1;
+    }
+    if (fread(buf, 1, flen, f) != flen) {
+        free(buf);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+
+    if (d64_snd_open_mem(buf, flen, out) != 0) {
+        free(buf);
+        return -1;
+    }
+    out->owns_buf = 1;
+    return 0;
+}
+#endif
+
+void d64_snd_close(d64_snd_t *snd)
+{
+    if (!snd) return;
+    if (snd->owns_buf)
+        free((void *)snd->file_data);
+    free(snd->sounds);
+    memset(snd, 0, sizeof(*snd));
+}
+
+int d64_snd_read_pcm(const d64_snd_t *snd, uint32_t snd_idx,
+                     uint8_t *out_u8, size_t out_cap, size_t *out_len)
+{
+    if (out_len) *out_len = 0;
+    if (!snd || !snd->file_data || snd_idx >= snd->nsounds || !out_u8 || out_cap == 0u)
+        return -1;
+
+    const d64_pig_snd_hdr_t *sn = &snd->sounds[snd_idx];
+    size_t abs_off = snd->payload_base + (size_t)sn->offset;
+    if (abs_off > snd->file_len || sn->data_length > snd->file_len - abs_off)
+        return -1;
+
+    const uint8_t *src = snd->file_data + abs_off;
+    size_t want = (size_t)sn->length;
+    if (want > out_cap)
+        want = out_cap;
+    if (want > (size_t)sn->data_length && sn->data_length >= sn->length)
+        want = (size_t)sn->data_length;
+
+    if (sn->data_length >= sn->length) {
+        memcpy(out_u8, src, want);
+        if (out_len) *out_len = want;
+        return 0;
+    }
+
+    int32_t predictor = 0;
+    int32_t index = 0;
+    int32_t step = 7;
+    size_t produced = 0;
+    for (uint32_t bi = 0; bi < sn->data_length && produced < want; ++bi) {
+        uint8_t byte = src[bi];
+        for (int half = 0; half < 2 && produced < want; ++half) {
+            uint8_t nib = (half == 0) ? (uint8_t)(byte & 0x0fu) : (uint8_t)((byte >> 4) & 0x0fu);
+            int32_t diff = step >> 3;
+            if (nib & 1u) diff += step >> 2;
+            if (nib & 2u) diff += step >> 1;
+            if (nib & 4u) diff += step;
+            if (nib & 8u) predictor -= diff;
+            else          predictor += diff;
+            if (predictor > 32767)  predictor = 32767;
+            if (predictor < -32768) predictor = -32768;
+            index += k_ima_index_table[nib & 0x0fu];
+            if (index < 0)  index = 0;
+            if (index > 88) index = 88;
+            step = k_ima_step_table[index];
+            out_u8[produced++] = (uint8_t)(((predictor >> 8) & 0xff) ^ 0x80);
+        }
+    }
+    if (out_len) *out_len = produced;
+    return 0;
+}
+
 int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 {
+    /* Fixed D1 Registered v1.4a table capacities inside DESCENT.PIG header. */
+    enum {
+        D1_VCLIPS     = 70,
+        D1_EFFECTS    = 60,
+        D1_WALL_ANIMS = 30,
+        D1_ROBOTS     = 30,
+        D1_WEAPONS    = 30,
+        D1_POWERUPS   = 29,
+        D1_POFS       = 85,
+        D1_OBJBMS     = 210
+    };
     if (!pig || !pig->file_data || !out || pig->data_off < 0x10000u)
         return -1;
     memset(out, 0, sizeof(*out));
@@ -818,7 +1026,8 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
         return -1;
 
     /* 1. Vclip[70] at 0x05980 (stride 82 B) */
-    for (uint32_t i = 0; i < D64_PIG_MAX_VCLIPS; ++i) {
+    out->nvclips = (uint32_t)D1_VCLIPS;
+    for (uint32_t i = 0; i < (uint32_t)D1_VCLIPS; ++i) {
         size_t o = 0x05980u + (size_t)i * 82u;
         out->vclips[i].play_time  = rd_s32_le(buf + o + 0u);
         out->vclips[i].num_frames = rd_s32_le(buf + o + 4u);
@@ -828,7 +1037,7 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 
     /* 1b. Num_effects + Effects[60] at 0x06fec (stride 130 B) */
     int32_t neff = rd_s32_le(buf + 0x06fecu);
-    if (neff < 0 || (uint32_t)neff > D64_PIG_MAX_EFFECTS)
+    if (neff < 0 || (uint32_t)neff > (uint32_t)D1_EFFECTS)
         return -1;
     out->neffects = (uint32_t)neff;
     for (uint32_t i = 0; i < out->neffects; ++i) {
@@ -849,7 +1058,7 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 
     /* 1c. Num_wall_anims + WallAnims[30] at 0x08e68 (stride 66 B) */
     int32_t nwa = rd_s32_le(buf + 0x08e68u);
-    if (nwa < 0 || (uint32_t)nwa > D64_PIG_MAX_WALL_ANIMS)
+    if (nwa < 0 || (uint32_t)nwa > (uint32_t)D1_WALL_ANIMS)
         return -1;
     out->nwall_anims = (uint32_t)nwa;
     for (uint32_t i = 0; i < out->nwall_anims; ++i) {
@@ -864,7 +1073,7 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 
     /* 2. Num_robots + Robot_info[30] at 0x09628 (stride 486 B) */
     int32_t nrob = rd_s32_le(buf + 0x09628u);
-    if (nrob < 0 || (uint32_t)nrob > D64_PIG_MAX_ROBOTS)
+    if (nrob < 0 || (uint32_t)nrob > (uint32_t)D1_ROBOTS)
         return -1;
     out->nrobots = (uint32_t)nrob;
     for (uint32_t i = 0; i < out->nrobots; ++i) {
@@ -901,23 +1110,25 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 
     /* 2b. Num_weapons + Weapon_info[30] at 0x0e1e4 (stride 115 B) */
     int32_t nwpn = rd_s32_le(buf + 0x0e1e4u);
-    if (nwpn < 0 || (uint32_t)nwpn > D64_PIG_MAX_WEAPONS)
+    if (nwpn < 0 || (uint32_t)nwpn > (uint32_t)D1_WEAPONS)
         return -1;
     out->nweapons = (uint32_t)nwpn;
-    for (uint32_t i = 0; i < D64_PIG_MAX_WEAPONS; ++i)
+    for (uint32_t i = 0; i < D64_MAX_WEAPON_TYPES; ++i) {
+        out->weapons[i].model_num  = -1;
         out->weapon_model_inner[i] = -1;
+    }
     for (uint32_t i = 0; i < out->nweapons; ++i) {
         size_t o = 0x0e1e8u + (size_t)i * 115u;
         d64_pig_weapon_t *w = &out->weapons[i];
-        w->render_type            = buf[o + 0u];
-        w->model_num              = buf[o + 1u];
+        w->render_type             = buf[o + 0u];
+        w->model_num               = (int16_t)(int8_t)buf[o + 1u];
         out->weapon_model_inner[i] = (int32_t)(int8_t)buf[o + 2u];
-        w->fire_count             = buf[o + 13u];
-        w->ammo_usage             = buf[o + 14u];
-        w->homing_flag            = buf[o + 19u];
-        w->energy_usage           = rd_s32_le(buf + o + 23u);
-        w->fire_wait              = rd_s32_le(buf + o + 27u);
-        w->bitmap                 = rd_u16_le(buf + o + 31u);
+        w->fire_count              = buf[o + 13u];
+        w->ammo_usage              = buf[o + 14u];
+        w->homing_flag             = buf[o + 19u];
+        w->energy_usage            = rd_s32_le(buf + o + 23u);
+        w->fire_wait               = rd_s32_le(buf + o + 27u);
+        w->bitmap                  = rd_u16_le(buf + o + 31u);
         for (int d = 0; d < 5; ++d) {
             w->strength[d] = rd_s32_le(buf + o + 45u + (size_t)d * 4u);
             w->speed[d]    = rd_s32_le(buf + o + 65u + (size_t)d * 4u);
@@ -928,7 +1139,7 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 
     /* 3. Num_powerups + Powerup_info[29] at 0x0ef62 (stride 16 B) */
     int32_t npow = rd_s32_le(buf + 0x0ef62u);
-    if (npow < 0 || (uint32_t)npow > D64_PIG_MAX_POWERUPS)
+    if (npow < 0 || (uint32_t)npow > (uint32_t)D1_POWERUPS)
         return -1;
     out->npowerups = (uint32_t)npow;
     for (uint32_t i = 0; i < out->npowerups; ++i) {
@@ -941,7 +1152,7 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 
     /* 4. N_polygon_models + Polygon_models[N] at 0x0f136 (stride 734 B) + raw POF blobs */
     int32_t npof = rd_s32_le(buf + 0x0f136u);
-    if (npof <= 0 || (uint32_t)npof > D64_PIG_MAX_POFS)
+    if (npof <= 0 || (uint32_t)npof > (uint32_t)D1_POFS)
         return -1;
     size_t hdr_end = 0x0f13au + (size_t)npof * 734u;
     if (hdr_end > limit)
@@ -973,23 +1184,381 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
 
     /* 5. Skip Dying[85] + Dead[85] (680 B) + Gauges[80] (160 B), then read ObjBitmaps + ObjBitmapPtrs + Player_ship */
     size_t obj_bm_off  = blob_pos + 170u * 4u + 80u * 2u;
-    size_t obj_ptr_off = obj_bm_off + D64_PIG_MAX_OBJBMS * 2u;
-    size_t pship_off   = obj_ptr_off + D64_PIG_MAX_OBJBMS * 2u;
+    size_t obj_ptr_off = obj_bm_off + (size_t)D1_OBJBMS * 2u;
+    size_t pship_off   = obj_ptr_off + (size_t)D1_OBJBMS * 2u;
     if (pship_off + 4u > limit)
         return -1;
 
-    for (uint32_t i = 0; i < D64_PIG_MAX_OBJBMS; ++i) {
+    out->nobj_bitmaps = (uint32_t)D1_OBJBMS;
+    for (uint32_t i = 0; i < (uint32_t)D1_OBJBMS; ++i) {
         out->obj_bitmaps[i]     = rd_u16_le(buf + obj_bm_off + (size_t)i * 2u);
         out->obj_bitmap_ptrs[i] = rd_u16_le(buf + obj_ptr_off + (size_t)i * 2u);
     }
     out->player_ship_model = rd_s32_le(buf + pship_off);
-    out->reactor_modelnum = 39;
+    out->reactor_modelnum  = 39;
+    out->nreactors         = 1u;
+    out->reactor_models[0] = 39;
+    out->marker_modelnum   = -1;
     out->exit_modelnum = -1;
     out->destroyed_exit_modelnum = -1;
     if (pship_off + 1352u + 8u <= limit) {
         out->exit_modelnum           = rd_s32_le(buf + pship_off + 1352u);
         out->destroyed_exit_modelnum = rd_s32_le(buf + pship_off + 1356u);
     }
+    return 0;
+}
+
+/* ============================================================================
+ * 4c. Descent 2 HAM! v3 Table & POF Parser (docs/formats/d2-ham-pig-snd.md)
+ * ============================================================================ */
+
+int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
+{
+    if (!buf || len < 16u || !out)
+        return -1;
+    if (memcmp(buf, "HAM!", 4) != 0)
+        return -1;
+
+    memset(out, 0, sizeof(*out));
+    out->player_ship_model       = -1;
+    out->reactor_modelnum        = -1;
+    out->marker_modelnum         = -1;
+    out->exit_modelnum           = -1;
+    out->destroyed_exit_modelnum = -1;
+    for (uint32_t i = 0; i < D64_MAX_WEAPON_TYPES; ++i) {
+        out->weapons[i].model_num  = -1;
+        out->weapon_model_inner[i] = -1;
+    }
+    for (uint32_t i = 0; i < D64_MAX_REACTORS; ++i)
+        out->reactor_models[i] = -1;
+    for (uint32_t i = 0; i < D64_MAX_SOUNDS; ++i) {
+        out->sounds[i]     = 0xffu;
+        out->alt_sounds[i] = 0xffu;
+    }
+
+    size_t pos = 4u;
+    uint32_t ver = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (ver < 2u || ver > 4u)
+        return -1;
+    if (ver < 3u) {
+        if (pos + 4u > len) return -1;
+        pos += 4u; /* sound_offset on v2 */
+    }
+
+    /* 2. Wall Textures: n_textures, uint16 textures[], tmap_info[] (20 B each) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_textures = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (n_textures > D64_MAX_TMAPS || (size_t)n_textures * 22u > len - pos)
+        return -1;
+    out->ntmaps = n_textures;
+    for (uint32_t i = 0; i < n_textures; ++i) {
+        out->tmap_bm[i] = rd_u16_le(buf + pos);
+        pos += 2u;
+    }
+    for (uint32_t i = 0; i < n_textures; ++i) {
+        const uint8_t *t = buf + pos;
+        out->tmap_flags[i]     = t[0];
+        out->tmap_eclip[i]     = rd_s16_le(t + 12u);
+        out->tmap_destroyed[i] = rd_s16_le(t + 14u);
+        pos += 20u;
+    }
+
+    /* 3. Sound Map: n_sounds, sounds[n_sounds], alt_sounds[n_sounds] */
+    if (pos + 4u > len) return -1;
+    uint32_t n_sounds = rd_u32_le(buf + pos);
+    pos += 4u;
+    if ((size_t)n_sounds * 2u > len - pos)
+        return -1;
+    out->nsounds = (n_sounds <= D64_MAX_SOUNDS) ? n_sounds : D64_MAX_SOUNDS;
+    for (uint32_t i = 0; i < out->nsounds; ++i)
+        out->sounds[i] = buf[pos + i];
+    pos += n_sounds;
+    for (uint32_t i = 0; i < out->nsounds; ++i)
+        out->alt_sounds[i] = buf[pos + i];
+    pos += n_sounds;
+
+    /* 4. VClips: n_vclips, vclip[] (82 B each) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_vclips = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (n_vclips > D64_MAX_VCLIPS || (size_t)n_vclips * 82u > len - pos)
+        return -1;
+    out->nvclips = n_vclips;
+    for (uint32_t i = 0; i < n_vclips; ++i) {
+        const uint8_t *v = buf + pos;
+        out->vclips[i].play_time  = rd_s32_le(v + 0u);
+        out->vclips[i].num_frames = rd_s32_le(v + 4u);
+        for (uint32_t k = 0; k < 30u; ++k)
+            out->vclips[i].frames[k] = rd_u16_le(v + 18u + (size_t)k * 2u);
+        pos += 82u;
+    }
+
+    /* 5. EClips: n_eclips, eclip[] (130 B each) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_eclips = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (n_eclips > D64_MAX_ECLIPS || (size_t)n_eclips * 130u > len - pos)
+        return -1;
+    out->neffects = n_eclips;
+    for (uint32_t i = 0; i < n_eclips; ++i) {
+        const uint8_t *e = buf + pos;
+        d64_pig_effect_t *dst = &out->effects[i];
+        dst->play_time               = rd_s32_le(e + 0u);
+        dst->num_frames              = rd_s32_le(e + 4u);
+        for (uint32_t k = 0; k < 30u; ++k)
+            dst->frames[k] = rd_u16_le(e + 18u + (size_t)k * 2u);
+        dst->changing_wall_texture   = rd_s16_le(e + 90u);
+        dst->changing_object_texture = rd_s16_le(e + 92u);
+        dst->flags                   = rd_u32_le(e + 94u);
+        dst->dest_bm_num             = rd_s32_le(e + 102u);
+        dst->dest_vclip              = rd_s32_le(e + 106u);
+        dst->dest_eclip              = rd_s32_le(e + 110u);
+        dst->dest_size               = rd_s32_le(e + 114u);
+        pos += 130u;
+    }
+
+    /* 6. WClips: n_wclips, wclip[] (126 B each, frames[50]) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_wclips = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (n_wclips > D64_MAX_WCLIPS || (size_t)n_wclips * 126u > len - pos)
+        return -1;
+    out->nwall_anims = n_wclips;
+    for (uint32_t i = 0; i < n_wclips; ++i) {
+        const uint8_t *w = buf + pos;
+        d64_pig_wall_anim_t *dst = &out->wall_anims[i];
+        dst->play_time  = rd_s32_le(w + 0u);
+        dst->num_frames = rd_s16_le(w + 4u);
+        for (uint32_t k = 0; k < D64_MAX_WCLIP_FRAMES; ++k)
+            dst->frames[k] = (int16_t)rd_u16_le(w + 6u + (size_t)k * 2u);
+        dst->flags = rd_s16_le(w + 110u);
+        pos += 126u;
+    }
+
+    /* 7. Robots: n_robots, d2_robot_info[] (480 B each, trailing 0x0000ABCD sentinel) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_robots = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (n_robots > D64_MAX_ROBOT_TYPES || (size_t)n_robots * 480u > len - pos)
+        return -1;
+    out->nrobots = n_robots;
+    for (uint32_t i = 0; i < n_robots; ++i) {
+        const uint8_t *p = buf + pos;
+        if (rd_u32_le(p + 476u) != 0x0000ABCDu)
+            return -1;
+        d64_pig_robot_t *r = &out->robots[i];
+        r->model_num = rd_s32_le(p + 0u);
+        for (int g = 0; g < 2; ++g) {
+            for (int k = 0; k < 3; ++k)
+                r->gun_points[g][k] = rd_s32_le(p + 4u + (size_t)g * 12u + (size_t)k * 4u);
+        }
+        r->weapon_type    = (int8_t)p[116u];
+        r->n_guns         = (int32_t)p[118u];
+        r->contains_id    = (int8_t)p[119u];
+        r->contains_count = (int8_t)p[120u];
+        r->contains_prob  = (int8_t)p[121u];
+        r->contains_type  = (int8_t)p[122u];
+        r->score_value    = (int32_t)rd_s16_le(p + 124u);
+        r->lighting       = rd_s32_le(p + 128u);
+        r->strength       = rd_s32_le(p + 132u);
+        r->mass           = rd_s32_le(p + 136u);
+        r->drag           = rd_s32_le(p + 140u);
+        for (int d = 0; d < 5; ++d) {
+            r->fov[d]         = rd_s32_le(p + 144u + (size_t)d * 4u);
+            r->firing_wait[d] = rd_s32_le(p + 164u + (size_t)d * 4u);
+            r->max_speed[d]   = rd_s32_le(p + 224u + (size_t)d * 4u);
+            r->circle_dist[d] = rd_s32_le(p + 244u + (size_t)d * 4u);
+            r->rapidfire[d]   = (int8_t)p[264u + (size_t)d];
+            r->evade[d]       = (int8_t)p[269u + (size_t)d];
+        }
+        r->cloak_type  = p[274u];
+        r->attack_type = p[275u];
+        r->boss_flag   = p[280u];
+        pos += 480u;
+    }
+
+    /* 8. Robot Joints: n_joints, jointpos[] (8 B each) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_joints = rd_u32_le(buf + pos);
+    pos += 4u;
+    if ((size_t)n_joints * 8u > len - pos)
+        return -1;
+    pos += (size_t)n_joints * 8u;
+
+    /* 9. Weapons: n_weapons, d2_weapon_info[] (125 B each on v3) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_weapons = rd_u32_le(buf + pos);
+    pos += 4u;
+    size_t wpn_stride = (ver >= 3u) ? 125u : 115u;
+    if (n_weapons > D64_MAX_WEAPON_TYPES || (size_t)n_weapons * wpn_stride > len - pos)
+        return -1;
+    out->nweapons = n_weapons;
+    for (uint32_t i = 0; i < n_weapons; ++i) {
+        const uint8_t *p = buf + pos;
+        d64_pig_weapon_t *w = &out->weapons[i];
+        if (ver >= 3u) {
+            w->render_type             = p[0u];
+            w->model_num               = rd_s16_le(p + 2u);
+            out->weapon_model_inner[i] = (int32_t)rd_s16_le(p + 4u);
+            w->fire_count              = p[11u];
+            w->ammo_usage              = p[14u];
+            w->homing_flag             = p[21u];
+            w->energy_usage            = rd_s32_le(p + 27u);
+            w->fire_wait               = rd_s32_le(p + 31u);
+            w->bitmap                  = rd_u16_le(p + 39u);
+            for (int d = 0; d < 5; ++d) {
+                w->strength[d] = rd_s32_le(p + 53u + (size_t)d * 4u);
+                w->speed[d]    = rd_s32_le(p + 73u + (size_t)d * 4u);
+            }
+            w->lifetime      = rd_s32_le(p + 113u);
+            w->damage_radius = rd_s32_le(p + 117u);
+        } else {
+            w->render_type             = p[0u];
+            w->model_num               = (int16_t)(int8_t)p[1u];
+            out->weapon_model_inner[i] = (int32_t)(int8_t)p[2u];
+            w->fire_count              = p[13u];
+            w->ammo_usage              = p[14u];
+            w->homing_flag             = p[19u];
+            w->energy_usage            = rd_s32_le(p + 23u);
+            w->fire_wait               = rd_s32_le(p + 27u);
+            w->bitmap                  = rd_u16_le(p + 31u);
+            for (int d = 0; d < 5; ++d) {
+                w->strength[d] = rd_s32_le(p + 45u + (size_t)d * 4u);
+                w->speed[d]    = rd_s32_le(p + 65u + (size_t)d * 4u);
+            }
+            w->lifetime      = rd_s32_le(p + 105u);
+            w->damage_radius = rd_s32_le(p + 109u);
+        }
+        pos += wpn_stride;
+    }
+
+    /* 10. Powerups: n_powerups, powerup_info[] (16 B each) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_powerups = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (n_powerups > D64_MAX_POWERUP_TYPES || (size_t)n_powerups * 16u > len - pos)
+        return -1;
+    out->npowerups = n_powerups;
+    for (uint32_t i = 0; i < n_powerups; ++i) {
+        const uint8_t *p = buf + pos;
+        out->powerups[i].vclip_num = rd_s32_le(p + 0u);
+        out->powerups[i].hit_sound = rd_s32_le(p + 4u);
+        out->powerups[i].size      = rd_s32_le(p + 8u);
+        out->powerups[i].light     = rd_s32_le(p + 12u);
+        pos += 16u;
+    }
+
+    /* 11. Polygon Models: n_models, polymodel_hdr[n_models] (734 B each),
+     *     sequential model_data[0..n_models-1], dying_models[n_models], dead_models[n_models] */
+    if (pos + 4u > len) return -1;
+    uint32_t n_models = rd_u32_le(buf + pos);
+    pos += 4u;
+    if (n_models == 0u || n_models > D64_MAX_POF_MODELS || (size_t)n_models * 734u > len - pos)
+        return -1;
+    out->npofs = n_models;
+    size_t hdr_base = pos;
+    pos += (size_t)n_models * 734u;
+
+    for (uint32_t i = 0; i < n_models; ++i) {
+        const uint8_t *h = buf + hdr_base + (size_t)i * 734u;
+        d64_pig_pof_t *p = &out->pofs[i];
+        p->n_submodels     = rd_s32_le(h + 0u);
+        p->model_data_size = rd_s32_le(h + 4u);
+        if (p->model_data_size < 0 || (size_t)p->model_data_size > len - pos)
+            return -1;
+        p->data_off = pos;
+        p->blob_ptr = buf + pos;
+        pos += (size_t)p->model_data_size;
+        for (int s = 0; s < 10; ++s) {
+            p->submodel_ptrs[s] = rd_s32_le(h + 12u + (size_t)s * 4u);
+            for (int k = 0; k < 3; ++k)
+                p->submodel_offsets[s][k] = rd_s32_le(h + 52u + (size_t)s * 12u + (size_t)k * 4u);
+            p->submodel_parents[s] = h[452u + (size_t)s];
+        }
+        p->rad           = rd_s32_le(h + 726u);
+        p->n_textures    = h[730u];
+        p->first_texture = rd_u16_le(h + 731u);
+        p->simpler_model = h[733u];
+    }
+
+    if ((size_t)n_models * 8u > len - pos)
+        return -1;
+    pos += (size_t)n_models * 8u; /* dying_models[] + dead_models[] */
+
+    /* 12. Gauges: n_gauges, gauges[], gauges_hires[] */
+    if (pos + 4u > len) return -1;
+    uint32_t n_gauges = rd_u32_le(buf + pos);
+    pos += 4u;
+    if ((size_t)n_gauges * 4u > len - pos)
+        return -1;
+    pos += (size_t)n_gauges * 4u;
+
+    /* 13. ObjBitmaps: n_obj_bitmaps, uint16 obj_bitmaps[], int16 obj_bitmap_ptrs[] */
+    if (pos + 4u > len) return -1;
+    uint32_t n_obj_bm = rd_u32_le(buf + pos);
+    pos += 4u;
+    if ((size_t)n_obj_bm * 4u > len - pos)
+        return -1;
+    out->nobj_bitmaps = (n_obj_bm <= D64_MAX_OBJ_BITMAPS) ? n_obj_bm : D64_MAX_OBJ_BITMAPS;
+    for (uint32_t i = 0; i < out->nobj_bitmaps; ++i)
+        out->obj_bitmaps[i] = rd_u16_le(buf + pos + (size_t)i * 2u);
+    pos += (size_t)n_obj_bm * 2u;
+    for (uint32_t i = 0; i < out->nobj_bitmaps; ++i)
+        out->obj_bitmap_ptrs[i] = rd_u16_le(buf + pos + (size_t)i * 2u);
+    pos += (size_t)n_obj_bm * 2u;
+
+    /* 14. Player Ship (132 B) */
+    if (pos + 132u > len) return -1;
+    out->player_ship_model = rd_s32_le(buf + pos);
+    pos += 132u;
+
+    /* 15. Cockpits: n_cockpits, uint16 cockpit_bitmaps[] */
+    if (pos + 4u > len) return -1;
+    uint32_t n_cockpits = rd_u32_le(buf + pos);
+    pos += 4u;
+    if ((size_t)n_cockpits * 2u > len - pos)
+        return -1;
+    pos += (size_t)n_cockpits * 2u;
+
+    /* 16. First multi bitmap num (4 B) */
+    if (pos + 4u > len) return -1;
+    pos += 4u;
+
+    /* 17. Reactors: n_reactors, d2_reactor[] (200 B each) */
+    if (pos + 4u > len) return -1;
+    uint32_t n_reactors = rd_u32_le(buf + pos);
+    pos += 4u;
+    if ((size_t)n_reactors * 200u > len - pos)
+        return -1;
+    out->nreactors = (n_reactors <= D64_MAX_REACTORS) ? n_reactors : D64_MAX_REACTORS;
+    for (uint32_t i = 0; i < out->nreactors; ++i)
+        out->reactor_models[i] = rd_s32_le(buf + pos + (size_t)i * 200u);
+    pos += (size_t)n_reactors * 200u;
+    if (out->nreactors > 0u)
+        out->reactor_modelnum = out->reactor_models[0];
+
+    /* 18. Marker model num (4 B) */
+    if (pos + 4u <= len) {
+        out->marker_modelnum = rd_s32_le(buf + pos);
+        pos += 4u;
+    }
+
+    return 0;
+}
+
+int d64_pig_attach_ham_textures(d64_pig_t *pig, const d64_pig_tables_t *tbl)
+{
+    if (!pig || !tbl || tbl->ntmaps == 0u)
+        return -1;
+    uint16_t *t = (uint16_t *)malloc((size_t)tbl->ntmaps * sizeof(uint16_t));
+    if (!t)
+        return -1;
+    memcpy(t, tbl->tmap_bm, (size_t)tbl->ntmaps * sizeof(uint16_t));
+    free(pig->textures);
+    pig->textures = t;
+    pig->ntex     = tbl->ntmaps;
     return 0;
 }
 
@@ -1265,7 +1834,7 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
     for (uint32_t i = 0; i < D64_PIG_MAX_ROBOTS; ++i)
         out->robots[i].model_num = -1;
     for (uint32_t i = 0; i < D64_PIG_MAX_WEAPONS; ++i) {
-        out->weapons[i].model_num  = 0xffu;
+        out->weapons[i].model_num  = -1;
         out->weapon_model_inner[i] = -1;
     }
 
@@ -1678,7 +2247,7 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                     continue;
                 uint32_t wi = out->nweapons++;
                 d64_pig_weapon_t *w = &out->weapons[wi];
-                w->model_num  = 0xffu;
+                w->model_num  = -1;
                 w->fire_count = 1u;
                 if (skip)
                     continue;
@@ -1749,7 +2318,7 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                         w->bitmap = d64_pig_find_bitmap(pig, blob_bmp);
                     if (wpof) {
                         int32_t m = sw_load_pspo_pof(hog, pig, out, &obj_alloc, wpof, ov, n_ov, NULL, NULL);
-                        if (m >= 0) w->model_num = (uint8_t)m;
+                        if (m >= 0) w->model_num = (int16_t)m;
                     }
                     if (wpof_in) {
                         int32_t mi = sw_load_pspo_pof(hog, pig, out, &obj_alloc, wpof_in, NULL, 0, NULL, NULL);
@@ -1781,13 +2350,12 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
 }
 
 /* ============================================================================
- * 5. RDL v1 Compiled Mine Parser & Synthetic Corridor Generator
+ * 5. RDL v1 & RL2 v2..8 Compiled Mine Parser & Synthetic Corridor Generator
  * ============================================================================ */
 
 static int parse_mine_stream(const uint8_t *buf, size_t pos, size_t limit,
-                             int bitmasked, d64_rdl_mine_t *out)
+                             int32_t version, int bitmasked, d64_rdl_mine_t *out)
 {
-    memset(out, 0, sizeof(*out));
     if (pos + 1u > limit)
         return -1;
     pos += 1u; /* compiled_version (ignored) */
@@ -1832,47 +2400,90 @@ static int parse_mine_stream(const uint8_t *buf, size_t pos, size_t limit,
             cmask = buf[pos++];
         }
 
-        for (int side = 0; side < 6; ++side) {
-            if (cmask & (1u << side)) {
+        seg->special      = 0u;
+        seg->matcen       = 0xffu;
+        seg->value        = 0;
+        seg->static_light = 0;
+
+        if (version == 5) {
+            /* D2 shareware v5 order: optional special, verts[8], children, static_light */
+            if (cmask & 0x40u) {
+                if (pos + 4u > limit)
+                    return -1;
+                seg->special = buf[pos + 0u];
+                seg->matcen  = buf[pos + 1u];
+                seg->value   = rd_s16_le(buf + pos + 2u);
+                pos += 4u;
+            }
+            if (pos + 16u > limit)
+                return -1;
+            for (int k = 0; k < 8; ++k) {
+                uint16_t vidx = rd_u16_le(buf + pos);
+                pos += 2u;
+                if (vidx >= nverts)
+                    return -1;
+                seg->verts[k] = vidx;
+            }
+            for (int side = 0; side < 6; ++side) {
+                if (cmask & (1u << side)) {
+                    if (pos + 2u > limit)
+                        return -1;
+                    uint16_t ch = rd_u16_le(buf + pos);
+                    pos += 2u;
+                    if (ch >= nsegs && ch != D64_RDL_CHILD_NONE && ch != D64_RDL_CHILD_EXIT)
+                        return -1;
+                    seg->children[side] = ch;
+                } else {
+                    seg->children[side] = D64_RDL_CHILD_NONE;
+                }
+            }
+            if (pos + 2u > limit)
+                return -1;
+            seg->static_light = rd_s16_le(buf + pos);
+            pos += 2u;
+        } else {
+            for (int side = 0; side < 6; ++side) {
+                if (cmask & (1u << side)) {
+                    if (pos + 2u > limit)
+                        return -1;
+                    uint16_t ch = rd_u16_le(buf + pos);
+                    pos += 2u;
+                    if (ch >= nsegs && ch != D64_RDL_CHILD_NONE && ch != D64_RDL_CHILD_EXIT)
+                        return -1;
+                    seg->children[side] = ch;
+                } else {
+                    seg->children[side] = D64_RDL_CHILD_NONE;
+                }
+            }
+
+            if (pos + 16u > limit)
+                return -1;
+            for (int k = 0; k < 8; ++k) {
+                uint16_t vidx = rd_u16_le(buf + pos);
+                pos += 2u;
+                if (vidx >= nverts)
+                    return -1;
+                seg->verts[k] = vidx;
+            }
+
+            if (version <= 1) {
+                if (cmask & 0x40u) {
+                    if (pos + 4u > limit)
+                        return -1;
+                    seg->special = buf[pos + 0u];
+                    seg->matcen  = buf[pos + 1u];
+                    seg->value   = rd_s16_le(buf + pos + 2u);
+                    pos += 4u;
+                }
+            }
+
+            if (version <= 5) {
                 if (pos + 2u > limit)
                     return -1;
-                uint16_t ch = rd_u16_le(buf + pos);
+                seg->static_light = rd_s16_le(buf + pos);
                 pos += 2u;
-                if (ch >= nsegs && ch != D64_RDL_CHILD_NONE && ch != D64_RDL_CHILD_EXIT)
-                    return -1;
-                seg->children[side] = ch;
-            } else {
-                seg->children[side] = D64_RDL_CHILD_NONE;
             }
         }
-
-        if (pos + 16u > limit)
-            return -1;
-        for (int k = 0; k < 8; ++k) {
-            uint16_t vidx = rd_u16_le(buf + pos);
-            pos += 2u;
-            if (vidx >= nverts)
-                return -1;
-            seg->verts[k] = vidx;
-        }
-
-        if (cmask & 0x40u) {
-            if (pos + 4u > limit)
-                return -1;
-            seg->special = buf[pos + 0u];
-            seg->matcen  = buf[pos + 1u];
-            seg->value   = rd_s16_le(buf + pos + 2u);
-            pos += 4u;
-        } else {
-            seg->special = 0u;
-            seg->matcen  = 0xffu;
-            seg->value   = 0;
-        }
-
-        if (pos + 2u > limit)
-            return -1;
-        seg->static_light = rd_s16_le(buf + pos);
-        pos += 2u;
 
         uint8_t wmask = 0x3fu;
         if (bitmasked) {
@@ -1929,6 +2540,22 @@ static int parse_mine_stream(const uint8_t *buf, size_t pos, size_t limit,
         }
     }
 
+    /* RL2 segment2 tail (nsegs * 8 bytes) on v6+ (or v2..4 when present before limit). */
+    if (version >= 2 && version != 5) {
+        if (pos + (size_t)nsegs * 8u <= limit) {
+            for (uint32_t si = 0; si < nsegs; ++si) {
+                d64_rdl_seg_t *seg = &out->segs[si];
+                seg->special      = buf[pos + 0u];
+                seg->matcen       = buf[pos + 1u];
+                if (version >= 6)
+                    seg->static_light = (int16_t)(rd_s32_le(buf + pos + 4u) >> 4);
+                pos += 8u;
+            }
+        } else if (version >= 6) {
+            return -1;
+        }
+    }
+
     return 0;
 }
 
@@ -1939,17 +2566,67 @@ int d64_rdl_parse_mine(const uint8_t *buf, size_t len, d64_rdl_mine_t *out)
     if (memcmp(buf, "PLVL", 4) != 0 && memcmp(buf, "LVLP", 4) != 0)
         return -1;
 
+    int32_t  version  = rd_s32_le(buf + 4u);
     uint32_t mine_off = rd_u32_le(buf + 8u);
     uint32_t game_off = rd_u32_le(buf + 12u);
     if (mine_off >= len)
         return -1;
 
+    char    pal_name[32];
+    int32_t r_countdown = 30;
+    int32_t r_strength  = -1;
+    pal_name[0] = '\0';
+
+    /* Parse RL2 extended container header between +16 and minedata_offset. */
+    if (version >= 2) {
+        size_t hpos = 16u;
+        size_t hend = (size_t)mine_off;
+        if (version < 5 && hpos + 4u <= hend)
+            hpos += 4u; /* hostagetext_offset */
+        if (version >= 8 && hpos + 7u <= hend)
+            hpos += 7u; /* 7 dummy bytes */
+        if (hpos < hend) {
+            size_t pi = 0u;
+            while (hpos < hend) {
+                uint8_t c = buf[hpos++];
+                if (c == '\n' || c == '\0')
+                    break;
+                if (c != '\r' && pi + 1u < sizeof(pal_name))
+                    pal_name[pi++] = (char)c;
+            }
+            while (pi > 0u && (pal_name[pi - 1u] == ' ' || pal_name[pi - 1u] == '\t'))
+                pi--;
+            pal_name[pi] = '\0';
+        }
+        if (version >= 3 && hpos + 4u <= hend) {
+            r_countdown = rd_s32_le(buf + hpos);
+            hpos += 4u;
+        }
+        if (version >= 4 && hpos + 4u <= hend) {
+            r_strength = rd_s32_le(buf + hpos);
+            hpos += 4u;
+        }
+    }
+
     size_t limit = (game_off > mine_off && game_off <= len) ? (size_t)game_off : len;
 
-    /* Try compact bitmasked v1 first; fall back to legacy unmasked v1.0. */
-    if (parse_mine_stream(buf, (size_t)mine_off, limit, 1, out) == 0)
+    memset(out, 0, sizeof(*out));
+    out->version           = version;
+    memcpy(out->palette_name, pal_name, sizeof(pal_name));
+    out->reactor_countdown = r_countdown;
+    out->reactor_strength  = r_strength;
+
+    /* Try compact bitmasked first; fall back to legacy unmasked on D1 v1.0. */
+    if (parse_mine_stream(buf, (size_t)mine_off, limit, version, 1, out) == 0)
         return 0;
-    return parse_mine_stream(buf, (size_t)mine_off, limit, 0, out);
+    if (version <= 1) {
+        memset(out, 0, sizeof(*out));
+        out->version           = version;
+        out->reactor_countdown = r_countdown;
+        out->reactor_strength  = r_strength;
+        return parse_mine_stream(buf, (size_t)mine_off, limit, version, 0, out);
+    }
+    return -1;
 }
 
 int d64_rdl_make_synth_corridor_plvl(uint8_t *out_buf, size_t out_cap, size_t *out_len,
@@ -2197,24 +2874,57 @@ int d64_rdl_parse_game(const uint8_t *buf, size_t len, d64_rdl_game_t *out)
         }
     }
 
-    /* 3. Triggers (54 bytes each) */
+    /* 3. Triggers (52 bytes on gver >= 31, 54 bytes on gver <= 30) */
     if (trig_off > 0 && (size_t)trig_off < len && trig_cnt > 0u) {
-        uint32_t stride = (trig_sz >= 54u) ? trig_sz : 54u;
         uint32_t max_t = (trig_cnt > D64_RDL_MAX_TRIGGERS) ? D64_RDL_MAX_TRIGGERS : trig_cnt;
-        for (uint32_t i = 0; i < max_t; ++i) {
-            size_t off = (size_t)trig_off + (size_t)i * (size_t)stride;
-            if (off + 54u > len)
-                break;
-            const uint8_t *p = buf + off;
-            d64_rdl_trigger_t *t = &out->triggers[out->ntriggers++];
-            t->type      = p[0];
-            t->flags     = rd_u16_le(p + 1u);
-            t->num_links = rd_u16_le(p + 12u);
-            if (t->num_links > D64_RDL_MAX_LINKS)
-                t->num_links = D64_RDL_MAX_LINKS;
-            for (uint16_t k = 0; k < t->num_links; ++k) {
-                t->seg[k]  = rd_s16_le(p + 14u + (size_t)k * 2u);
-                t->side[k] = rd_s16_le(p + 34u + (size_t)k * 2u);
+        if (ver >= 31u || trig_sz == 52u) {
+            uint32_t stride = (trig_sz >= 52u) ? trig_sz : 52u;
+            for (uint32_t i = 0; i < max_t; ++i) {
+                size_t off = (size_t)trig_off + (size_t)i * (size_t)stride;
+                if (off + 52u > len)
+                    break;
+                const uint8_t *p = buf + off;
+                d64_rdl_trigger_t *t = &out->triggers[out->ntriggers++];
+                t->type = p[0];
+                uint16_t nf = 0u;
+                if (t->type == 0u || t->type == 7u || t->type == 9u)
+                    nf |= D64_RDL_TFLAG_CONTROL_DOORS;
+                else if (t->type == 2u)
+                    nf |= D64_RDL_TFLAG_MATCEN;
+                else if (t->type == 3u)
+                    nf |= D64_RDL_TFLAG_EXIT;
+                else if (t->type == 4u)
+                    nf |= D64_RDL_TFLAG_SECRET_EXIT;
+                else if (t->type == 5u || t->type == 11u)
+                    nf |= D64_RDL_TFLAG_ILLUSION_OFF;
+                t->flags = nf;
+                int8_t nl_s = (int8_t)p[2];
+                uint16_t nl = (nl_s > 0) ? (uint16_t)nl_s : 0u;
+                if (nl > D64_RDL_MAX_LINKS)
+                    nl = D64_RDL_MAX_LINKS;
+                t->num_links = nl;
+                for (uint16_t k = 0; k < t->num_links; ++k) {
+                    t->seg[k]  = rd_s16_le(p + 12u + (size_t)k * 2u);
+                    t->side[k] = rd_s16_le(p + 32u + (size_t)k * 2u);
+                }
+            }
+        } else {
+            uint32_t stride = (trig_sz >= 54u) ? trig_sz : 54u;
+            for (uint32_t i = 0; i < max_t; ++i) {
+                size_t off = (size_t)trig_off + (size_t)i * (size_t)stride;
+                if (off + 54u > len)
+                    break;
+                const uint8_t *p = buf + off;
+                d64_rdl_trigger_t *t = &out->triggers[out->ntriggers++];
+                t->type      = p[0];
+                t->flags     = rd_u16_le(p + 1u);
+                t->num_links = rd_u16_le(p + 12u);
+                if (t->num_links > D64_RDL_MAX_LINKS)
+                    t->num_links = D64_RDL_MAX_LINKS;
+                for (uint16_t k = 0; k < t->num_links; ++k) {
+                    t->seg[k]  = rd_s16_le(p + 14u + (size_t)k * 2u);
+                    t->side[k] = rd_s16_le(p + 34u + (size_t)k * 2u);
+                }
             }
         }
     }
@@ -2232,19 +2942,35 @@ int d64_rdl_parse_game(const uint8_t *buf, size_t len, d64_rdl_game_t *out)
         }
     }
 
-    /* 5. Robot Materialization Centers (16 bytes each) */
+    /* 5. Robot Materialization Centers (20 bytes on gver >= 27, 16 bytes on D1) */
     if (mc_off > 0 && (size_t)mc_off < len && mc_cnt > 0u) {
-        uint32_t stride = (mc_sz >= 16u) ? mc_sz : 16u;
         uint32_t max_m = (mc_cnt > D64_RDL_MAX_MATCENS) ? D64_RDL_MAX_MATCENS : mc_cnt;
-        for (uint32_t i = 0; i < max_m; ++i) {
-            size_t off = (size_t)mc_off + (size_t)i * (size_t)stride;
-            if (off + 16u > len)
-                break;
-            const uint8_t *p = buf + off;
-            d64_rdl_matcen_t *m = &out->matcens[out->nmatcens++];
-            m->robot_flags = rd_u32_le(p + 0u);
-            m->segnum      = rd_s16_le(p + 12u);
-            m->fuelcen_num = rd_s16_le(p + 14u);
+        if (ver >= 27u || mc_sz >= 20u) {
+            uint32_t stride = (mc_sz >= 20u) ? mc_sz : 20u;
+            for (uint32_t i = 0; i < max_m; ++i) {
+                size_t off = (size_t)mc_off + (size_t)i * (size_t)stride;
+                if (off + 20u > len)
+                    break;
+                const uint8_t *p = buf + off;
+                d64_rdl_matcen_t *m = &out->matcens[out->nmatcens++];
+                m->robot_flags    = rd_u32_le(p + 0u);
+                m->robot_flags_hi = rd_u32_le(p + 4u);
+                m->segnum         = rd_s16_le(p + 16u);
+                m->fuelcen_num    = rd_s16_le(p + 18u);
+            }
+        } else {
+            uint32_t stride = (mc_sz >= 16u) ? mc_sz : 16u;
+            for (uint32_t i = 0; i < max_m; ++i) {
+                size_t off = (size_t)mc_off + (size_t)i * (size_t)stride;
+                if (off + 16u > len)
+                    break;
+                const uint8_t *p = buf + off;
+                d64_rdl_matcen_t *m = &out->matcens[out->nmatcens++];
+                m->robot_flags    = rd_u32_le(p + 0u);
+                m->robot_flags_hi = 0u;
+                m->segnum         = rd_s16_le(p + 12u);
+                m->fuelcen_num    = rd_s16_le(p + 14u);
+            }
         }
     }
 

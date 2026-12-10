@@ -215,6 +215,25 @@ static unsigned item_to_spr_slot(uint8_t ent_type, uint8_t id)
     case 22u: return D64_SPR_VAMMO;
     case 23u: return D64_SPR_CLOAK;
     case 25u: return D64_SPR_INVULN;
+    /* Descent 2 powerups (28..47) mapped to closest cooked DSPR icons */
+    case 28u: return D64_SPR_LASER;   /* Super Laser */
+    case 29u: return D64_SPR_VAMMO;   /* Ammo Rack */
+    case 30u: return D64_SPR_ENERGY;  /* Afterburner */
+    case 31u: return D64_SPR_INVULN;  /* Headlight */
+    case 32u: return D64_SPR_VULCAN;  /* Gauss Cannon */
+    case 33u: return D64_SPR_SPREAD;  /* Helix Cannon */
+    case 34u: return D64_SPR_PLASMA;  /* Phoenix Cannon */
+    case 35u: return D64_SPR_FUSION;  /* Omega Cannon */
+    case 38u: return D64_SPR_CONC1;   /* Flash Missile x1 */
+    case 39u: return D64_SPR_CONC4;   /* Flash Missile x4 */
+    case 40u: return D64_SPR_HOMING1; /* Guided Missile x1 */
+    case 41u: return D64_SPR_HOMING4; /* Guided Missile x4 */
+    case 42u: return D64_SPR_PROX;    /* Smart Mine x4 */
+    case 43u: return D64_SPR_SMART;   /* Mercury Missile x1 */
+    case 44u: return D64_SPR_SMART;   /* Mercury Missile x4 */
+    case 45u: return D64_SPR_MEGA;    /* Earthshaker Missile */
+    case 46u: return D64_SPR_SHIELD;  /* Full Map */
+    case 47u: return D64_SPR_ENERGY;  /* Energy Converter */
     default:  return D64_SPR_ENERGY;
     }
 }
@@ -565,22 +584,38 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
     }
 
     /* Robots, Reactors, and Bosses in visible segments (real POF 3D polymodels). */
-    for (uint16_t i = 0; i < gs->nrobots; ++i) {
-        const d64_robot_t *r = &gs->robots[i];
-        if (!r->active || r->seg >= lvl->hdr->nsegs || !s_seg_vis_flags[r->seg])
-            continue;
-        /* Cloaked robots only shimmer briefly every 16 ticks or when recently fired/hit. */
-        if (r->cloak_type != 0u && r->flash_ticks == 0u && (gs->tick & 15u) != 0u)
-            continue;
-        d64_mat3 rm;
-        if (r->ent_type == D64_ENT_REACTOR) {
-            d64_mat3_identity(&rm);
-            d64_mat3_rotate_local(&rm, 0, (int32_t)(gs->tick * 320u), 0);
-            draw_entity_mesh(mb, D64_MESH_REACTOR, cam, r->pos, &rm, 0xffffu);
-        } else {
-            unsigned mid = (r->type < D64_ROB_COUNT) ? (unsigned)r->type : 0u;
-            d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
-            draw_entity_mesh(mb, mid, cam, r->pos, &rm, 0xffffu);
+    {
+        const d64_robot_bank_t *rb = d64_res_robot_defs();
+        const d64_manifest_hdr_t *mf = d64_res_manifest();
+        for (uint16_t i = 0; i < gs->nrobots; ++i) {
+            const d64_robot_t *r = &gs->robots[i];
+            if (!r->active || r->seg >= lvl->hdr->nsegs || !s_seg_vis_flags[r->seg])
+                continue;
+            /* Cloaked robots only shimmer briefly every 16 ticks or when recently fired/hit. */
+            if (r->cloak_type != 0u && r->flash_ticks == 0u && (gs->tick & 15u) != 0u)
+                continue;
+            d64_mat3 rm;
+            if (r->ent_type == D64_ENT_REACTOR) {
+                unsigned mid = D64_MESH_REACTOR;
+                if (mf && (mf->flags & D64_GAME_FLAG_D2) && r->type < 8u) {
+                    unsigned rm_slot = (unsigned)mf->reactor_meshes[r->type];
+                    if (rm_slot > 0u && mb && mb->loaded && rm_slot < mb->hdr->count)
+                        mid = rm_slot;
+                }
+                d64_mat3_identity(&rm);
+                d64_mat3_rotate_local(&rm, 0, (int32_t)(gs->tick * 320u), 0);
+                draw_entity_mesh(mb, mid, cam, r->pos, &rm, 0xffffu);
+            } else {
+                unsigned mid = 0u;
+                if (rb && rb->loaded && rb->hdr && r->type < rb->hdr->count)
+                    mid = (unsigned)rb->defs[r->type].mesh_id;
+                else if (r->type < D64_ROB_COUNT)
+                    mid = (unsigned)r->type;
+                if (mb && mb->loaded && mid >= mb->hdr->count)
+                    mid = 0u;
+                d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
+                draw_entity_mesh(mb, mid, cam, r->pos, &rm, 0xffffu);
+            }
         }
     }
 

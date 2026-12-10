@@ -87,6 +87,8 @@ void d64_res_init(void)
         g_res_manifest.ui_count = d64_be32(mbuf + 12);
         g_res_manifest.sfx_count = d64_be32(mbuf + 16);
         g_res_manifest.flags = d64_be32(mbuf + 20);
+        g_res_manifest.reactor_mesh_base = d64_be32(mbuf + 24);
+        memcpy(g_res_manifest.reactor_meshes, mbuf + 28, sizeof(g_res_manifest.reactor_meshes));
     }
 
     log_printf("res: D64F mounted files=%lu levels=%lu ui=%lu sfx=%lu data=%s\n",
@@ -94,7 +96,9 @@ void d64_res_init(void)
                (unsigned long)g_res_manifest.level_count,
                (unsigned long)g_res_manifest.ui_count,
                (unsigned long)g_res_manifest.sfx_count,
-               (g_res_manifest.flags & 1u) ? "D1" : "synth");
+               (g_res_manifest.flags & D64_GAME_FLAG_D2)
+                   ? "D2"
+                   : ((g_res_manifest.flags & D64_GAME_FLAG_D1) ? "D1" : "synth"));
 
     /* Load persistent entity mesh bank, object textures, sprite bank, robot/weapon tables, and SFX bank once at boot. */
     if (run_load_unit(D64_LOAD_OP_MESHES, 0u) != 0)

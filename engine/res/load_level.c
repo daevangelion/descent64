@@ -205,6 +205,7 @@ static void fixup_level_endian(uint8_t *buf)
         d64_matcen_spawn_t *mc = (d64_matcen_spawn_t *)(buf + h->off_matcens);
         for (uint32_t i = 0; i < h->nmatcens; ++i) {
             mc[i].robot_flags = sw32(mc[i].robot_flags);
+            mc[i].robot_flags_hi = sw32(mc[i].robot_flags_hi);
             mc[i].segnum = sw16(mc[i].segnum);
         }
     }
@@ -483,7 +484,8 @@ static uint32_t load_meshes(void)
     sys_cache_writeback(buf, f.size);
 #endif
     const d64_mesh_hdr_t *h = (const d64_mesh_hdr_t *)buf;
-    if (h->magic != D64_MESH_MAGIC || h->version != D64_MESH_VERSION)
+    if (h->magic != D64_MESH_MAGIC || h->version != D64_MESH_VERSION ||
+        h->count < D64_MESH_COUNT || h->count > D64_MESH_MAX)
         return 4u;
     g_res_meshes.hdr = h;
     g_res_meshes.entries = (const d64_mesh_entry_t *)(buf + h->off_entries);
@@ -568,7 +570,8 @@ static uint32_t load_robots(void)
     fixup_robots_endian(buf);
 #endif
     const d64_rob_hdr_t *h = (const d64_rob_hdr_t *)buf;
-    if (h->magic != D64_ROB_MAGIC || h->version != D64_ROB_VERSION)
+    if (h->magic != D64_ROB_MAGIC || h->version != D64_ROB_VERSION ||
+        h->count < 1u || h->count > D64_ROB_MAX)
         return 4u;
     g_res_robots.hdr = h;
     g_res_robots.defs = (const d64_rob_def_t *)(buf + sizeof(*h));

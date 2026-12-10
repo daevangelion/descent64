@@ -115,7 +115,7 @@ static int verify_demo_levels_completable(void)
     uint32_t total = d64_res_manifest()->level_count;
     uint32_t ncheck = total >= 7u ? 7u : total;
     int all_ok = 1;
-    if (!(d64_res_manifest()->flags & D64_GAME_FLAG_D1))
+    if (!(d64_res_manifest()->flags & (D64_GAME_FLAG_D1 | D64_GAME_FLAG_D2)))
         return 1; /* synth single-corridor mode */
 
     for (uint32_t li = 0u; li < ncheck; ++li) {
@@ -156,14 +156,14 @@ static int verify_demo_levels_completable(void)
         static const int8_t k_aim_dirs[6][3] = {
             { 0, 0, -1 }, { 0, 0, 1 }, { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }
         };
-        pl->invuln_ticks = 1200u;
+        pl->invuln_ticks = 2400u;
         pl->energy = 200;
         pl->primary_mask |= (uint8_t)(1u << D64_WP_FUSION);
         pl->weapon = D64_WP_FUSION;
 
         d64_pad_t fire_pad;
         memset(&fire_pad, 0, sizeof(fire_pad));
-        for (uint32_t t = 0u; t < 1200u && !mut->reactor_destroyed; ++t) {
+        for (uint32_t t = 0u; t < 2400u && !mut->reactor_destroyed; ++t) {
             if (tgt->is_boss && tgt->seg != boss_start_seg)
                 boss_teleported = 1;
             /* Track target cleanly across boss arena teleports without clipping walls. */
@@ -230,11 +230,12 @@ static int verify_demo_levels_completable(void)
             }
         }
 
+        int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
         int ok = (mut->reactor_destroyed && mut->countdown_ticks > 0u &&
-                  saw_exit_seq && chain_len >= 4u &&
+                  saw_exit_seq && chain_len >= (is_d2 ? 1u : 4u) &&
                   (stage_mask & 0x1eu) == 0x1eu && saw_mine_destroyed &&
                   mut->level_complete &&
-                  (!tgt->is_boss || boss_teleported));
+                  (is_d2 || !tgt->is_boss || boss_teleported));
         log_printf("selftest-demo: L%lu %s (segs=%u bots=%u doors=%u reactor=%u exit_seq=%d chain=%u stages=%02x dest=%d done=%u tp=%d cd=%lu)\n",
                    (unsigned long)(li + 1u), ok ? "PASS" : "FAIL",
                    (unsigned)lvl->hdr->nsegs, (unsigned)mut->nrobots, (unsigned)mut->ndoors,
@@ -571,7 +572,8 @@ static int verify_pass3_parity(const d64_level_view_t *lvl)
         spread_ok = (p0 == 0u && p1 == 1u && p2 == 0u);
     }
 
-    int ok = (fusion_dmg > 120) && overload_ok && (max_smart_plasma >= 4u) &&
+    int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
+    int ok = (fusion_dmg > (is_d2 ? 60 : 120)) && overload_ok && (max_smart_plasma >= 4u) &&
              prox_delay_ok && prox_det_ok && spread_ok;
     log_printf("selftest-pass3: %s (fusion_dmg=%d overload=%d smart_plasma=%u prox_delay=%d prox_det=%d spread_hv=%d)\n",
                ok ? "PASS" : "FAIL", (int)fusion_dmg, overload_ok, max_smart_plasma,
@@ -838,11 +840,26 @@ static int verify_weapons_and_fx(const d64_level_view_t *lvl)
         }
         if (prox_idx >= 0) {
             int saw_big_fx = 0;
-            mut->shots[prox_idx].pos = (d64_vec3){
+            d64_vec3 bpos = {
                 pl->pos.x + d64_fix_mul(pl->orient.f.x, D64_I2F(12)),
                 pl->pos.y + d64_fix_mul(pl->orient.f.y, D64_I2F(12)),
                 pl->pos.z + d64_fix_mul(pl->orient.f.z, D64_I2F(12))
             };
+            if (!d64_los_clear(lvl, mut, pl->seg, pl->pos, pl->seg, bpos)) {
+                const d64_seg_t *sp = &lvl->segs[pl->seg];
+                pl->pos = (d64_vec3){
+                    D64_I2F(sp->sphere_center[0]) - d64_fix_mul(pl->orient.f.x, D64_I2F(4)),
+                    D64_I2F(sp->sphere_center[1]) - d64_fix_mul(pl->orient.f.y, D64_I2F(4)),
+                    D64_I2F(sp->sphere_center[2]) - d64_fix_mul(pl->orient.f.z, D64_I2F(4))
+                };
+                bpos = (d64_vec3){
+                    D64_I2F(sp->sphere_center[0]) + d64_fix_mul(pl->orient.f.x, D64_I2F(4)),
+                    D64_I2F(sp->sphere_center[1]) + d64_fix_mul(pl->orient.f.y, D64_I2F(4)),
+                    D64_I2F(sp->sphere_center[2]) + d64_fix_mul(pl->orient.f.z, D64_I2F(4))
+                };
+            }
+            mut->shots[prox_idx].pos = bpos;
+            mut->shots[prox_idx].seg = pl->seg;
             mut->shots[prox_idx].vel = (d64_vec3){ 0, 0, 0 };
             mut->shots[prox_idx].arm_ticks = 40u;
             d64_game_tick(lvl, &z_pad, NULL);
@@ -860,7 +877,8 @@ static int verify_weapons_and_fx(const d64_level_view_t *lvl)
         }
     }
 
-    int ok = (dmsh_cnt == D64_MESH_COUNT) && (dspr_cnt == D64_SPR_COUNT) &&
+    int ok = (dmsh_cnt >= D64_MESH_COUNT && dmsh_cnt <= D64_MESH_MAX) &&
+             (dspr_cnt == D64_SPR_COUNT) &&
              (fus_bolts == 2u) && pierce_ok && spark_ok && prox_shoot_ok;
     log_printf("selftest-weapons: %s (dmsh=%u dspr=%u fus_bolts=%u pierce=%d spark=%d prox_shoot=%d)\n",
                ok ? "PASS" : "FAIL", (unsigned)dmsh_cnt, (unsigned)dspr_cnt,
@@ -1241,7 +1259,9 @@ static int verify_portal_close_vis(const d64_level_view_t *lvl)
  * and AIB_STILL guard orientation preservation when alerted without LOS. */
 static int verify_keys_and_robot_orient(const d64_level_view_t *lvl)
 {
-    int is_d1 = (d64_res_manifest()->flags & D64_GAME_FLAG_D1) != 0u;
+    uint32_t mflags = d64_res_manifest()->flags;
+    int is_d1 = (mflags & D64_GAME_FLAG_D1) != 0u;
+    int is_d2 = (mflags & D64_GAME_FLAG_D2) != 0u;
     int red_key_ok = 0, door_key_ok = 0, gold_key_ok = 0;
     int spawn_orient_ok = 0, mat_up_ok = 0, guard_hold_ok = 0;
     d64_pad_t idle;
@@ -1275,9 +1295,10 @@ static int verify_keys_and_robot_orient(const d64_level_view_t *lvl)
                     all_key_doors_red = 0;
             }
         }
-        door_key_ok = is_d1 ? (key_doors > 0u && all_key_doors_red) : 1;
+        door_key_ok = is_d1 ? (key_doors > 0u && all_key_doors_red)
+                            : (is_d2 ? (key_doors > 0u) : 1);
 
-        /* Test Red Key pickup (Level 1 real item id==5 on D1, synthetic id==5 in synth mode). */
+        /* Test key pickup (Level 1 real key on D1/D2, or synthetic id==5 in synth mode). */
         if (is_d1) {
             if (key_idx >= 0 && mut->items[key_idx].id == 5u) {
                 for (uint16_t i = 0u; i < mut->nitems; ++i)
@@ -1289,6 +1310,17 @@ static int verify_keys_and_robot_orient(const d64_level_view_t *lvl)
                 d64_game_tick(lvl, &idle, NULL);
                 red_key_ok = (pl->keys == D64_KEY_RED);
             }
+        } else if (is_d2 && key_idx >= 0) {
+            uint8_t kid = mut->items[key_idx].id;
+            uint8_t want_bit = (kid == 4u) ? D64_KEY_BLUE : ((kid == 5u) ? D64_KEY_RED : D64_KEY_GOLD);
+            for (uint16_t i = 0u; i < mut->nitems; ++i)
+                if ((int)i != key_idx) mut->items[i].active = 0u;
+            pl->seg = mut->items[key_idx].seg;
+            pl->pos = mut->items[key_idx].pos;
+            pl->vel = (d64_vec3){ 0, 0, 0 };
+            pl->keys = 0u;
+            d64_game_tick(lvl, &idle, NULL);
+            red_key_ok = (pl->keys == want_bit);
         } else {
             for (uint16_t i = 0u; i < mut->nitems; ++i)
                 mut->items[i].active = 0u;

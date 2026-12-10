@@ -111,12 +111,22 @@ $(PACK): $(COOK_BIN)
 	@if [ "$(DESCENT_BAKE_SYNTH)" = "1" ]; then \
 	  $(COOK_BIN) --synth --out $(PACK); \
 	  $(PYTHON) tools/cook/pack_midi.py --pack $(PACK) --synth; \
-	elif [ -f "$(D64_DATA)/DESCENT.HOG" ] && [ -f "$(D64_DATA)/DESCENT.PIG" ]; then \
-	  $(COOK_BIN) --data "$(D64_DATA)" --out $(PACK); \
-	  $(PYTHON) tools/cook/pack_midi.py --pack $(PACK) --hog "$(D64_DATA)/DESCENT.HOG" $(if $(D64_SF2),--soundfont "$(D64_SF2)"); \
 	else \
-	  $(COOK_BIN) --synth --out $(PACK); \
-	  $(PYTHON) tools/cook/pack_midi.py --pack $(PACK) --synth; \
+	  d2_hog=""; d2_ham=""; d1_hog=""; d1_pig=""; \
+	  for f in DESCENT2.HOG descent2.hog; do [ -f "$(D64_DATA)/$$f" ] && d2_hog="$(D64_DATA)/$$f" && break; done; \
+	  for f in DESCENT2.HAM descent2.ham; do [ -f "$(D64_DATA)/$$f" ] && d2_ham="$(D64_DATA)/$$f" && break; done; \
+	  for f in DESCENT.HOG descent.hog;   do [ -f "$(D64_DATA)/$$f" ] && d1_hog="$(D64_DATA)/$$f" && break; done; \
+	  for f in DESCENT.PIG descent.pig;   do [ -f "$(D64_DATA)/$$f" ] && d1_pig="$(D64_DATA)/$$f" && break; done; \
+	  if [ -n "$$d2_hog" ] && [ -n "$$d2_ham" ]; then \
+	    $(COOK_BIN) --data "$(D64_DATA)" --out $(PACK); \
+	    $(PYTHON) tools/cook/pack_midi.py --pack $(PACK) --hog "$$d2_hog" $(if $(D64_SF2),--soundfont "$(D64_SF2)"); \
+	  elif [ -n "$$d1_hog" ] && [ -n "$$d1_pig" ]; then \
+	    $(COOK_BIN) --data "$(D64_DATA)" --out $(PACK); \
+	    $(PYTHON) tools/cook/pack_midi.py --pack $(PACK) --hog "$$d1_hog" $(if $(D64_SF2),--soundfont "$(D64_SF2)"); \
+	  else \
+	    $(COOK_BIN) --synth --out $(PACK); \
+	    $(PYTHON) tools/cook/pack_midi.py --pack $(PACK) --synth; \
+	  fi; \
 	fi
 
 cook: $(PACK)

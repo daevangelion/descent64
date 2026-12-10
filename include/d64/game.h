@@ -230,6 +230,7 @@ typedef struct {
 
 typedef struct {
     uint32_t robot_flags;
+    uint32_t robot_flags_hi;
     uint16_t seg;
     uint16_t timer;
     uint8_t  active;

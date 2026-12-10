@@ -115,6 +115,49 @@
 
 ---
 
-## 4. Synthetic Corridor Fallback (Data-Free `--synth` Mode)
+## 4. Descent 2 `.RL2` Extensions (`version >= 2`, verified on v6 & v7)
+
+`[data]` Verified across all 30 `.RL2` levels in `DESCENT2.HOG` (`d2leva-1.rl2`..`d2levf-S.rl2`, `version = 6` or `7`, `gamedata version = 32`):
+
+### 4.1 Extended Container Header (between `+16` and `minedata_offset`)
+- If `version < 5`: 4-byte `hostagetext_offset` (skip).
+- If `version >= 8`: 7 dummy bytes (skip).
+- If `version >= 2`: newline-terminated ASCII palette filename (`palette_name`, e.g., `"GROUPA.256\n"`, `"WATER.256\n"`, `"FIRE.256\n"`, `"ICE.256\n"`, `"ALIEN1.256\n"`, `"ALIEN2.256\n"`). Case-insensitive! Strip `\r\n`; replace `.256` with `.PIG` to locate the planet's `PPIG` file.
+- If `version >= 3`: `int32_t base_reactor_countdown` (seconds, LE).
+- If `version >= 4`: `int32_t reactor_strength` (LE, `-1` = default).
+- If `version >= 7`: `uint32_t n_flickering_lights` (LE) followed by `n_flickering_lights × 16` bytes (`int16_t segnum`, `int16_t sidenum`, `uint32_t mask`, `int32_t timer`, `int32_t delay`).
+- If `version >= 6`: `int32_t secret_return_segment` (LE) + `int32_t secret_return_orient[9]` (36 bytes, LE).
+
+### 4.2 Compiled Mine Geometry (`minedata_offset`) on `.RL2` (`version >= 6`)
+`[data]` Identical bitmasked format to `.RDL`, with two exact differences:
+1. Inside the per-segment loop (`si = 0..nsegs-1`):
+   - Do **NOT** read `special / matcen / value` after `verts[8]` (when `version > 1` and `version != 5`).
+   - Do **NOT** read `int16_t static_light` before `wall_mask` (when `version > 5`).
+   - (If `version == 5`, D2 Shareware: `special` precedes `verts[8]`, which precedes `children`, and `int16_t static_light` is still present.)
+2. Immediately **after** all `nsegs` segments (reaching `gamedata_offset` with 0 leftover bytes on v6/v7), read `nsegs` × **8-byte `segment2` records**:
+   - `+0`: `uint8_t special` (`1=FUELCEN`, `2=REPAIR`, `3=CNTRLCEN`, `4=MATCEN`, `5=GOAL_BLUE`, `6=GOAL_RED`)
+   - `+1`: `uint8_t matcen_num`
+   - `+2`: `uint8_t station_idx`
+   - `+3`: `uint8_t s2_flags`
+   - `+4`: `int32_t static_light` (LE Q16.16; `static_light >> 4` matches D1's `int16_t` scale).
+
+### 4.3 Game Data Section (`gamedata_offset`) on `.RL2` (`gver = 32`)
+`[data]` Same `0x6705` header and directory triplets (`+35` objects, `+47` walls, `+59` doors, `+71` triggers, `+83` links, `+95` reactor control triggers, `+107` matcens; plus `+119` delta light indices & `+131` delta lights when `gver >= 29`):
+- **Objects**: Exact same 79-byte prefix + conditional payloads as §3.1 (`AI` payload is **20 bytes** since `gver > 25`; `powerup` payload is **4 bytes** since `gver >= 25`).
+- **Walls**: Exact same **24-byte** record as §3.2 (`type`: `1=BLASTABLE`, `2=DOOR`, `3=ILLUSION`, `4=OPEN`, `5=CLOSED`, `6=OVERLAY`, `7=CLOAKED`; `keys`: `1=NONE`, `2=BLUE`, `4=RED`, `8=GOLD`).
+- **Triggers (`gver >= 31`, 52 bytes each)**:
+  - `+0`: `uint8_t type` (`0=OPEN_DOOR`, `1=CLOSE_DOOR`, `2=MATCEN`, `3=NORMAL_EXIT`, `4=SECRET_EXIT`, `5=ILLUSION_OFF`, `6=ILLUSION_ON`, `7=UNLOCK_DOOR`, `8=LOCK_DOOR`, `9=OPEN_WALL`, `10=CLOSE_WALL`, `11=ILLUSORY_WALL`, `12=LIGHT_OFF`, `13=LIGHT_ON`)
+  - `+1`: `uint8_t flags` (`0x01=NO_MESSAGE`, `0x02=ONE_SHOT`, `0x04=DISABLED`)
+  - `+2`: `int8_t num_links` (`<= 10`), `+3`: pad
+  - `+4`: `int32_t value`, `+8`: `int32_t time`
+  - `+12`: `int16_t seg[10]` (LE, 20 B), `+32`: `int16_t side[10]` (LE, 20 B)
+  - `[spec]` Normalize v31 triggers into `d64_rdl_trigger_t.flags` so existing cooker door/exit/matcen wiring works identically for D1 & D2 (`type == 0 || type == 7 || type == 9` -> `CONTROL_DOORS`, `type == 2` -> `MATCEN`, `type == 3` -> `EXIT`, `type == 4` -> `SECRET_EXIT`, `type == 5 || type == 11` -> `ILLUSION_OFF`).
+- **Reactor Control Triggers**: Exact same **42-byte** record as §3.4.
+- **Matcens (`gver >= 27`, 20 bytes each)**:
+  - `+0`: `uint32_t robot_flags[2]` (64-bit mask covering robots `0..63`), `+8`: `int32_t hit_points`, `+12`: `int32_t interval`, `+16`: `int16_t segnum`, `+18`: `int16_t fuelcen_num`.
+
+---
+
+## 5. Synthetic Corridor Fallback (Data-Free `--synth` Mode)
 
 - `[spec]` When `DESCENT_BAKE_SYNTH=1` (or no game data is present), the cooker generates a deterministic 24-segment straight corridor (`half_width = 40`, `spacing = 80` along `+Z`) with 4 robots and 4 powerups so all unit/ROM/emulator gates run with zero external game data.

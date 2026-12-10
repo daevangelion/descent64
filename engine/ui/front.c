@@ -586,13 +586,22 @@ static void front_draw(void)
 
     const d64_brf_page_t *brf_pg = NULL;
     const d64_mesh_bank_t *mb = NULL;
+    unsigned brf_mesh_id = 0u;
     int draw_3d_robot = 0;
     if (g_front.screen == D64_FRONT_BRIEFING && g_front.brf_pages && g_front.brf_page < g_front.brf_count) {
+        const d64_robot_bank_t *rb = d64_res_robot_defs();
         brf_pg = &g_front.brf_pages[g_front.brf_page];
         mb = d64_res_meshes();
-        if (brf_pg->robot_id >= 0 && brf_pg->robot_id < (int8_t)D64_ROB_COUNT &&
-            mb && mb->loaded && (uint32_t)brf_pg->robot_id < mb->hdr->count) {
-            draw_3d_robot = 1;
+        if (brf_pg->robot_id >= 0 && mb && mb->loaded) {
+            unsigned rid = (unsigned)brf_pg->robot_id;
+            if (rb && rb->loaded && rb->hdr && rid < rb->hdr->count) {
+                brf_mesh_id = (unsigned)rb->defs[rid].mesh_id;
+                if (brf_mesh_id < mb->hdr->count)
+                    draw_3d_robot = 1;
+            } else if (rid < D64_ROB_COUNT && rid < mb->hdr->count) {
+                brf_mesh_id = rid;
+                draw_3d_robot = 1;
+            }
         }
     }
 
@@ -653,7 +662,7 @@ static void front_draw(void)
         if (draw_3d_robot) {
             int sw = (int)sys_display_width();
             int sh = (int)sys_display_height();
-            const d64_mesh_entry_t *me = &mb->entries[brf_pg->robot_id];
+            const d64_mesh_entry_t *me = &mb->entries[brf_mesh_id];
             const d64_robot_bank_t *rb = d64_res_robot_defs();
             int32_t rad = 8;
             int32_t zdist;
@@ -691,7 +700,7 @@ static void front_draw(void)
             d64_mat3_rotate_local(&xf.rot, 0, (int32_t)((uint32_t)g_front.brf_spin * 384u), 0);
             xf.pos   = (d64_vec3){ 0, 0, D64_I2F(zdist) };
             xf.shift = (int32_t)me->shift;
-            d64_render_draw_mesh_submodel(mb, (unsigned)brf_pg->robot_id, -1, &xf, 0xffffu);
+            d64_render_draw_mesh_submodel(mb, brf_mesh_id, -1, &xf, 0xffffu);
         }
 
         d64_gpu_frame_end(NULL);

@@ -4,7 +4,7 @@
  *   IMAGE : linked resident ELF (.text/.rodata/.data/.bss), checked by size_gate.
  *   FIXED : platform-placed surfaces & stack (fb in Bank 2, zbuf & stack in Bank 3).
  *   CARVE : carved by mem_boot_carve across the free 4 KiB-aligned regions.
- * Sum = 3642 KiB of 4096 KiB (454 KiB headroom on stock 4 MiB).
+ * Sum = 3834 KiB of 4096 KiB (262 KiB headroom on stock 4 MiB).
  * Tools parse this file: keep one D64_POOL per line, decimal KiB. */
 D64_POOL(image,    512, IMAGE)
 D64_POOL(stack,     64, FIXED)
@@ -17,5 +17,5 @@ D64_POOL(midi,      96, CARVE)
 D64_POOL(libheap,   16, CARVE)
 D64_POOL(level,    768, CARVE)
 D64_POOL(tex,      672, CARVE)
-D64_POOL(state,    352, CARVE)
+D64_POOL(state,    544, CARVE)
 D64_POOL(io,       160, CARVE)

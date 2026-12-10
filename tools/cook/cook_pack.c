@@ -1065,7 +1065,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                     dr->wall_type != D64_WALL_OPEN && dr->wall_type != D64_WALL_ILLUSION) {
                     const d64_pig_wall_anim_t *wa = &tbl->wall_anims[gw->clip_num];
                     int nf = wa->num_frames;
-                    if (nf > 20) nf = 20;
+                    if (nf > (int)D64_MAX_WCLIP_FRAMES) nf = (int)D64_MAX_WCLIP_FRAMES;
                     uint16_t base_t1 = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
                     uint16_t base_t2 = s->sides[side].tmap2;
                     uint16_t base_rot = (uint16_t)(base_t2 & 0xc000u);
@@ -1387,8 +1387,12 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                              (int32_t)qn[2] * qpos[0][2];
                 uint16_t t1_id = s->sides[side].has_tex ? (uint16_t)(s->sides[side].tmap1 & 0x3fffu) : 0u;
                 uint16_t sflags = (uint16_t)side;
-                if (t1_id == 333u || t1_id == 356u)
+                if (tbl && tbl->ntmaps > 0u) {
+                    if (t1_id < tbl->ntmaps && (tbl->tmap_flags[t1_id] & 0x01u))
+                        sflags |= D64_COLL_FLAG_LAVA;
+                } else if (t1_id == 333u || t1_id == 356u) {
                     sflags |= D64_COLL_FLAG_LAVA;
+                }
                 for (int t = 0; t < 2; ++t) {
                     d64_coll_tri_t *ct = &coll[ncoll++];
                     int c1 = (t == 0) ? 1 : 2;
@@ -1537,8 +1541,11 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 const d64_rdl_object_t *o = &game->objects[i];
                 if (o->segnum >= nsegs) continue;
                 if (o->type == D64_RDL_OBJ_ROBOT || o->type == D64_RDL_OBJ_CNTRLCEN) {
-                    int is_prio = (o->type == D64_RDL_OBJ_CNTRLCEN) ||
-                                  (o->type == D64_RDL_OBJ_ROBOT && (o->id == 17u || o->id == 23u));
+                    int is_boss = (o->type == D64_RDL_OBJ_ROBOT) &&
+                                  ((tbl && o->id < tbl->nrobots)
+                                       ? (tbl->robots[o->id].boss_flag != 0u)
+                                       : (o->id == 17u || o->id == 23u));
+                    int is_prio = (o->type == D64_RDL_OBJ_CNTRLCEN) || is_boss;
                     if ((pass == 0) != is_prio) continue;
                     if (nrobots < D64_MAX_ROBOTS) {
                         d64_entity_spawn_t *e = &robots[nrobots++];
@@ -1546,7 +1553,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                         e->type = o->type;
                         e->id = o->id;
                         e->segnum = o->segnum;
-                        e->flags = (o->type == D64_RDL_OBJ_ROBOT && (o->id == 17u || o->id == 23u)) ? D64_ENT_FLAG_BOSS : 0u;
+                        e->flags = is_boss ? D64_ENT_FLAG_BOSS : 0u;
                         if (o->type == D64_RDL_OBJ_ROBOT && o->ai_behavior == 0x80u) {
                             e->flags |= D64_ENT_FLAG_STILL;
                             nstill_bots++;
@@ -1610,9 +1617,10 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
         for (uint16_t mi = 0; mi < game->nmatcens && nmatcens < 8u; ++mi) {
             int16_t ms = game->matcens[mi].segnum;
             if (ms >= 0 && (uint16_t)ms < nsegs) {
-                matcens[nmatcens].robot_flags = game->matcens[mi].robot_flags;
-                matcens[nmatcens].segnum      = (uint16_t)ms;
-                matcens[nmatcens].pad         = 0u;
+                matcens[nmatcens].robot_flags    = game->matcens[mi].robot_flags;
+                matcens[nmatcens].robot_flags_hi = game->matcens[mi].robot_flags_hi;
+                matcens[nmatcens].segnum         = (uint16_t)ms;
+                matcens[nmatcens].pad            = 0u;
                 nmatcens++;
             }
         }
@@ -2072,9 +2080,10 @@ found_exit_seg:
     if (nmatcens > 0u) {
         d64_matcen_spawn_t *omc = (d64_matcen_spawn_t *)(lbuf + off_matcens);
         for (uint16_t i = 0; i < nmatcens; ++i) {
-            omc[i].robot_flags = be32(matcens[i].robot_flags);
-            omc[i].segnum      = be16(matcens[i].segnum);
-            omc[i].pad         = 0u;
+            omc[i].robot_flags    = be32(matcens[i].robot_flags);
+            omc[i].robot_flags_hi = be32(matcens[i].robot_flags_hi);
+            omc[i].segnum         = be16(matcens[i].segnum);
+            omc[i].pad            = 0u;
         }
     }
 
@@ -2187,13 +2196,13 @@ found_exit_seg:
     return 0;
 }
 
-/* --- Cook Full-Detail Textured Entity Meshes (DMSH v2: 32 slots) + Object Textures (DOBJ) --- */
-#define DMSH_MAX_PARTS   2048u
-#define DMSH_MAX_VERTS   24576u
-#define DMSH_MAX_INDICES 49152u
+/* --- Cook Full-Detail Textured Entity Meshes (DMSH v2: 38..128 slots) + Object Textures (DOBJ) --- */
+#define DMSH_MAX_PARTS   4096u
+#define DMSH_MAX_VERTS   49152u
+#define DMSH_MAX_INDICES 65535u
 #define POF_MAX_PTS      1024u
 #define POF_MAX_TRIS     4096u
-#define DOBJ_MAX_TEX     256u
+#define DOBJ_MAX_TEX     224u
 
 typedef struct {
     uint16_t bm_ids[DOBJ_MAX_TEX]; /* 1-based PIG bitmap IDs */
@@ -2219,7 +2228,7 @@ typedef struct {
     uint8_t              *indices;
     d64_gpu_part_t       *parts;
     d64_mesh_part_meta_t *part_meta;
-    d64_mesh_entry_t      entries[D64_MESH_COUNT];
+    d64_mesh_entry_t      entries[D64_MESH_MAX];
     uint32_t              np, nv, ni;
 } mesh_build_t;
 
@@ -2814,8 +2823,8 @@ static void cook_objtex(const d64_pig_t *pig, const objtex_list_t *ot, const uin
 static int32_t tbl_wpn_model(const d64_pig_tables_t *tbl, uint32_t widx)
 {
     if (!tbl || widx >= tbl->nweapons) return -1;
-    uint8_t m = tbl->weapons[widx].model_num;
-    return (m != 0xffu && (uint32_t)m < tbl->npofs) ? (int32_t)m : -1;
+    int16_t m = tbl->weapons[widx].model_num;
+    return (m >= 0 && (uint32_t)m < tbl->npofs) ? (int32_t)m : -1;
 }
 
 static int32_t tbl_wpn_inner(const d64_pig_tables_t *tbl, uint32_t widx)
@@ -2826,9 +2835,24 @@ static int32_t tbl_wpn_inner(const d64_pig_tables_t *tbl, uint32_t widx)
 }
 
 static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
-                        const uint8_t pal_rgb[768], uint32_t *out_pof_ok)
+                        const uint8_t pal_rgb[768], int is_d2,
+                        const uint8_t *used_robots, const uint8_t *used_reactors,
+                        uint8_t robot_mesh_slot[D64_ROB_MAX],
+                        uint8_t reactor_mesh_slot[D64_MAX_REACTORS],
+                        uint32_t *out_reactor_base,
+                        uint32_t *out_pof_ok)
 {
     if (out_pof_ok) *out_pof_ok = 0u;
+    if (out_reactor_base) *out_reactor_base = 0u;
+    if (robot_mesh_slot) {
+        for (unsigned r = 0u; r < D64_ROB_MAX; ++r)
+            robot_mesh_slot[r] = (r < D64_ROB_COUNT) ? (uint8_t)r : 0u;
+    }
+    if (reactor_mesh_slot) {
+        for (unsigned ri = 0u; ri < D64_MAX_REACTORS; ++ri)
+            reactor_mesh_slot[ri] = (uint8_t)D64_MESH_REACTOR;
+    }
+
     mesh_build_t mb;
     objtex_list_t objtex;
     memset(&mb, 0, sizeof(mb));
@@ -2843,13 +2867,26 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
         return;
     }
 
+    int16_t model_to_slot[D64_MAX_POF_MODELS];
+    for (unsigned m = 0u; m < D64_MAX_POF_MODELS; ++m)
+        model_to_slot[m] = -1;
+
     uint16_t white = rgb888_to_5551(255, 255, 255, 1);
     unsigned pof_ok = 0u;
 
-    /* Slots 0..23: Full-detail D1 Robot POF models (all submodels, textured) */
+    /* Slots 0..23: Full-detail Robot POF models (D1 robots 0..23, or active D2 robots 0..23) */
     for (unsigned r = 0u; r < D64_ROB_COUNT; ++r) {
-        int32_t mnum = (tbl && r < tbl->nrobots) ? tbl->robots[r].model_num : -1;
-        if (add_pof_mesh(&mb, &objtex, r, pig, tbl, pal_rgb, mnum, 0) == 0) {
+        int want_real = (!is_d2) || (!used_robots) || (used_robots[r] != 0u);
+        int32_t mnum = (want_real && tbl && r < tbl->nrobots) ? tbl->robots[r].model_num : -1;
+        if (is_d2 && mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS && model_to_slot[mnum] >= 0) {
+            if (robot_mesh_slot)
+                robot_mesh_slot[r] = (uint8_t)model_to_slot[mnum];
+            add_octa_mesh(&mb, r, 5, 4, 5, 180, 120, 96, white);
+        } else if (add_pof_mesh(&mb, &objtex, r, pig, tbl, pal_rgb, mnum, 0) == 0) {
+            if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS)
+                model_to_slot[mnum] = (int16_t)r;
+            if (robot_mesh_slot)
+                robot_mesh_slot[r] = (uint8_t)r;
             pof_ok++;
         } else {
             int16_t rad = (r == 17u || r == 23u) ? 13 : (int16_t)(5 + (r & 3u));
@@ -2857,23 +2894,28 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
             uint8_t cg = (uint8_t)(72u + ((r * 53u) & 95u));
             uint8_t cb = (uint8_t)(56u + ((r * 29u) & 95u));
             add_octa_mesh(&mb, r, rad, (int16_t)(rad - 1), rad, cr, cg, cb, white);
+            if (robot_mesh_slot)
+                robot_mesh_slot[r] = (uint8_t)r;
         }
     }
 
-    /* Slot 24: Mine Reactor (Registered POF[39] or Shareware reactor.pof) */
+    /* Slot 24: Mine Reactor (Registered POF[39], Shareware reactor.pof, or D2 reactor 0) */
     {
         int32_t rm = (tbl && tbl->reactor_modelnum >= 0) ? tbl->reactor_modelnum : -1;
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_REACTOR, pig, tbl, pal_rgb, rm, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_REACTOR, pig, tbl, pal_rgb, rm, 0) == 0) {
+            if (rm >= 0 && (uint32_t)rm < D64_MAX_POF_MODELS)
+                model_to_slot[rm] = (int16_t)D64_MESH_REACTOR;
             pof_ok++;
-        else
+        } else {
             add_octa_mesh(&mb, D64_MESH_REACTOR, 11, 11, 11, 255, 84, 32, white);
+        }
     }
 
     /* Slot 25: Pyro-GX Player Ship */
     {
         int32_t sm = tbl ? tbl->player_ship_model : -1;
         if (add_pof_mesh(&mb, &objtex, D64_MESH_SHIP, pig, tbl, pal_rgb, sm, 0) == 0 ||
-            (pig && pig->data_off >= 0x10000u &&
+            (!is_d2 && pig && pig->data_off >= 0x10000u &&
              add_pof_mesh(&mb, &objtex, D64_MESH_SHIP, pig, tbl, pal_rgb, 44, 0) == 0))
             pof_ok++;
         else
@@ -2988,15 +3030,69 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
             add_octa_mesh(&mb, D64_MESH_SMART, 3, 3, 8, 96, 224, 255, white);
     }
 
+    uint32_t mesh_count = D64_MESH_COUNT;
+
+    /* Descent 2: append active robot models (24..nrobots-1) & extra reactors (1..nreactors-1). */
+    if (is_d2 && tbl) {
+        uint32_t nrob = (tbl->nrobots <= D64_ROB_MAX) ? tbl->nrobots : D64_ROB_MAX;
+        for (unsigned r = D64_ROB_COUNT; r < nrob; ++r) {
+            if (used_robots && !used_robots[r]) {
+                if (robot_mesh_slot) robot_mesh_slot[r] = 0u;
+                continue;
+            }
+            int32_t mnum = tbl->robots[r].model_num;
+            if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS && model_to_slot[mnum] >= 0) {
+                if (robot_mesh_slot)
+                    robot_mesh_slot[r] = (uint8_t)model_to_slot[mnum];
+            } else if (mesh_count < D64_MESH_MAX &&
+                       add_pof_mesh(&mb, &objtex, mesh_count, pig, tbl, pal_rgb, mnum, 0) == 0) {
+                if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS)
+                    model_to_slot[mnum] = (int16_t)mesh_count;
+                if (robot_mesh_slot)
+                    robot_mesh_slot[r] = (uint8_t)mesh_count;
+                mesh_count++;
+                pof_ok++;
+            } else {
+                if (robot_mesh_slot) robot_mesh_slot[r] = 0u;
+            }
+        }
+
+        uint32_t rbase = mesh_count;
+        uint32_t nreac = (tbl->nreactors <= D64_MAX_REACTORS) ? tbl->nreactors : D64_MAX_REACTORS;
+        for (unsigned ri = 1u; ri < nreac; ++ri) {
+            if (used_reactors && !used_reactors[ri]) {
+                if (reactor_mesh_slot) reactor_mesh_slot[ri] = (uint8_t)D64_MESH_REACTOR;
+                continue;
+            }
+            int32_t mnum = tbl->reactor_models[ri];
+            if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS && model_to_slot[mnum] >= 0) {
+                if (reactor_mesh_slot)
+                    reactor_mesh_slot[ri] = (uint8_t)model_to_slot[mnum];
+            } else if (mesh_count < D64_MESH_MAX &&
+                       add_pof_mesh(&mb, &objtex, mesh_count, pig, tbl, pal_rgb, mnum, 0) == 0) {
+                if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS)
+                    model_to_slot[mnum] = (int16_t)mesh_count;
+                if (reactor_mesh_slot)
+                    reactor_mesh_slot[ri] = (uint8_t)mesh_count;
+                mesh_count++;
+                pof_ok++;
+            } else {
+                if (reactor_mesh_slot) reactor_mesh_slot[ri] = (uint8_t)D64_MESH_REACTOR;
+            }
+        }
+        if (out_reactor_base)
+            *out_reactor_base = (mesh_count > rbase) ? rbase : 0u;
+    }
+
     uint32_t off_e  = align16((uint32_t)sizeof(d64_mesh_hdr_t));
-    uint32_t off_p  = align16(off_e + D64_MESH_COUNT * (uint32_t)sizeof(d64_mesh_entry_t));
+    uint32_t off_p  = align16(off_e + mesh_count * (uint32_t)sizeof(d64_mesh_entry_t));
     uint32_t off_pm = align16(off_p + mb.np * (uint32_t)sizeof(d64_gpu_part_t));
     uint32_t off_v  = align16(off_pm + mb.np * (uint32_t)sizeof(d64_mesh_part_meta_t));
     uint32_t off_i  = align16(off_v + mb.nv * (uint32_t)sizeof(d64_gpu_vtx_t));
     uint32_t total  = align16(off_i + mb.ni);
 
-    if (mb.nv > 65535u || mb.ni > 65535u || total > 196u * 1024u) {
-        printf("cook: DMSH v2 budget exceeded (verts=%u idx=%u bytes=%u > 196 KiB)\n",
+    if (mb.nv > 65535u || mb.ni > 65535u || total > 352u * 1024u) {
+        printf("cook: DMSH v2 budget exceeded (verts=%u idx=%u bytes=%u > 352 KiB)\n",
                mb.nv, mb.ni, total);
         g_pack_err = 1;
         free(mb.verts); free(mb.indices); free(mb.parts); free(mb.part_meta);
@@ -3012,7 +3108,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     d64_mesh_hdr_t *h = (d64_mesh_hdr_t *)buf;
     h->magic         = be32(D64_MESH_MAGIC);
     h->version       = be32(D64_MESH_VERSION);
-    h->count         = be16(D64_MESH_COUNT);
+    h->count         = be16((uint16_t)mesh_count);
     h->nparts        = be16((uint16_t)mb.np);
     h->off_entries   = be32(off_e);
     h->off_parts     = be32(off_p);
@@ -3025,7 +3121,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     d64_gpu_part_t       *op  = (d64_gpu_part_t *)(buf + off_p);
     d64_mesh_part_meta_t *opm = (d64_mesh_part_meta_t *)(buf + off_pm);
     d64_gpu_vtx_t        *ov  = (d64_gpu_vtx_t *)(buf + off_v);
-    for (unsigned i = 0; i < D64_MESH_COUNT; ++i) {
+    for (unsigned i = 0; i < mesh_count; ++i) {
         oe[i].part_first  = be16(mb.entries[i].part_first);
         oe[i].part_count  = be16(mb.entries[i].part_count);
         oe[i].flat_color  = be16(mb.entries[i].flat_color);
@@ -3054,7 +3150,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     }
     memcpy(buf + off_i, mb.indices, mb.ni);
     printf("cook: DMSH v2 bank slots=%u pof=%u parts=%u verts=%u idx=%u objtex=%u (%u bytes = %.1f KiB)\n",
-           (unsigned)D64_MESH_COUNT, pof_ok, mb.np, mb.nv, mb.ni, (unsigned)objtex.count,
+           mesh_count, pof_ok, mb.np, mb.nv, mb.ni, (unsigned)objtex.count,
            total, (double)total / 1024.0);
     if (out_pof_ok) *out_pof_ok = pof_ok;
     pack_add(D64_FID_MESHES, buf, total);
@@ -3352,29 +3448,34 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
     pack_add(D64_FID_SPRITES, buf, total);
 }
 
-/* --- Cook Robot Archetype Table (DROB v2: 24 entries, full 5-difficulty arrays + gun_pts) --- */
-static void cook_robots(const d64_pig_tables_t *tbl)
+/* --- Cook Robot Archetype Table (DROB v2: 24 D1 or up to 72 D2 entries) --- */
+static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
+                        const uint8_t robot_mesh_slot[D64_ROB_MAX])
 {
+    uint32_t rcount = (is_d2 && tbl && tbl->nrobots > 0u) ? tbl->nrobots : D64_ROB_COUNT;
+    if (rcount > D64_ROB_MAX)
+        rcount = D64_ROB_MAX;
     uint32_t total = align16((uint32_t)sizeof(d64_rob_hdr_t) +
-                             D64_ROB_COUNT * (uint32_t)sizeof(d64_rob_def_t));
+                             rcount * (uint32_t)sizeof(d64_rob_def_t));
     uint8_t *buf = (uint8_t *)calloc(1, total);
     if (!buf) { g_pack_err = 1; return; }
 
     d64_rob_hdr_t *rh = (d64_rob_hdr_t *)buf;
     rh->magic       = be32(D64_ROB_MAGIC);
     rh->version     = be32(D64_ROB_VERSION);
-    rh->count       = be16(D64_ROB_COUNT);
+    rh->count       = be16((uint16_t)rcount);
     rh->total_bytes = be32(total);
 
     d64_rob_def_t *rd = (d64_rob_def_t *)(buf + sizeof(*rh));
     unsigned real_rob = 0u;
 
-    for (unsigned r = 0u; r < D64_ROB_COUNT; ++r) {
+    for (unsigned r = 0u; r < rcount; ++r) {
+        uint8_t mid = robot_mesh_slot ? robot_mesh_slot[r] : (uint8_t)(r < D64_MESH_COUNT ? r : 0u);
         if (tbl && r < tbl->nrobots) {
             const d64_pig_robot_t *src = &tbl->robots[r];
             int32_t hp = src->strength >> 16;
             if (hp < 15) hp = 15;
-            if (hp > 5000) hp = 5000;
+            if (hp > 10000) hp = 10000;
             int32_t sc = src->score_value;
             if (sc < 0) sc = 0;
             if (sc > 65535) sc = 65535;
@@ -3392,7 +3493,7 @@ static void cook_robots(const d64_pig_tables_t *tbl)
 
             rd[r].hp             = be16((uint16_t)hp);
             rd[r].score          = be16((uint16_t)sc);
-            rd[r].mesh_id        = (uint8_t)r;
+            rd[r].mesh_id        = mid;
             rd[r].radius         = (uint8_t)rad;
             rd[r].weapon_type    = (src->weapon_type >= 0 && src->weapon_type < (int)D64_WPN_COUNT)
                                        ? (uint8_t)src->weapon_type : 0u;
@@ -3450,7 +3551,7 @@ static void cook_robots(const d64_pig_tables_t *tbl)
             uint16_t hp = (uint16_t)(40u + (r & 3u) * 20u);
             rd[r].hp             = be16(hp);
             rd[r].score          = be16(500u);
-            rd[r].mesh_id        = (uint8_t)r;
+            rd[r].mesh_id        = mid;
             rd[r].radius         = (r == 17u || r == 23u) ? 14u : 6u;
             rd[r].weapon_type    = 0u;
             rd[r].n_guns         = 2u;
@@ -3476,7 +3577,7 @@ static void cook_robots(const d64_pig_tables_t *tbl)
     }
 
     printf("cook: DROB v2 table %u/%u real defs (%u bytes)\n",
-           real_rob, (unsigned)D64_ROB_COUNT, total);
+           real_rob, rcount, total);
     pack_add(D64_FID_ROBOTS, buf, total);
 }
 
@@ -3515,7 +3616,8 @@ static void cook_weapons(const d64_pig_tables_t *tbl)
             if (lt > 6000) lt = 6000;
 
             wd[w].render_type     = src->render_type;
-            wd[w].model_id        = src->model_num;
+            wd[w].model_id        = (src->model_num >= 0 && src->model_num < 255)
+                                        ? (uint8_t)src->model_num : 0xffu;
             wd[w].homing          = src->homing_flag;
             wd[w].fire_count      = src->fire_count ? src->fire_count : 1u;
             wd[w].ammo_usage      = src->ammo_usage;
@@ -3631,7 +3733,7 @@ static void parse_txb_screen(const char *txt, size_t tlen, uint8_t scr_id,
                         rid = rid * 10 + (p[k] - '0');
                         got_d = 1;
                     }
-                    if (got_d && rid >= 0 && rid < (int)D64_ROB_COUNT)
+                    if (got_d && rid >= 0 && rid < (int)D64_ROB_MAX)
                         pg->robot_id = (int8_t)rid;
                 }
                 p = (nl && nl < end) ? nl + 1 : end;
@@ -3677,11 +3779,84 @@ static void parse_txb_screen(const char *txt, size_t tlen, uint8_t scr_id,
     }
 }
 
+static void parse_txb_subtitles(const char *txt, size_t tlen, uint8_t backdrop,
+                                uint8_t category, uint8_t max_pages,
+                                d64_brf_page_t *pages, uint32_t *npages)
+{
+    const char *p = txt;
+    const char *end = txt + tlen;
+    uint8_t emitted = 0u;
+    const uint8_t cols = 45u;
+    const uint8_t maxl = 14u;
+
+    while (p < end && *npages < D64_BRF_MAX_PAGES && emitted < max_pages) {
+        d64_brf_page_t *pg = &pages[*npages];
+        memset(pg, 0, sizeof(*pg));
+        pg->screen_id   = (uint8_t)(emitted + 1u);
+        pg->ui_backdrop = backdrop;
+        pg->box_x       = 16u;
+        pg->box_y       = 24u;
+        pg->category    = category;
+        pg->robot_id    = -1;
+
+        while (p < end && pg->line_count < maxl) {
+            const char *nl = strchr(p, '\n');
+            const char *le = (nl && nl < end) ? nl : end;
+            const char *s  = p;
+            while (s < le && (*s == ' ' || *s == '\t')) s++;
+            /* Strip two leading frame-number tokens (<start> <end>) if present. */
+            const char *q = s;
+            int n_nums = 0;
+            while (n_nums < 2 && q < le && *q >= '0' && *q <= '9') {
+                while (q < le && *q >= '0' && *q <= '9') q++;
+                while (q < le && (*q == ' ' || *q == '\t')) q++;
+                n_nums++;
+            }
+            if (n_nums == 2)
+                s = q;
+            size_t len = (size_t)(le - s);
+            while (len > 0u && (s[len - 1u] == '\r' || s[len - 1u] == ' ' || s[len - 1u] == '\t'))
+                len--;
+            if (len > 0u && s[0] != ';') {
+                uint8_t col = (s[0] == '[') ? 2u : 1u;
+                size_t off = 0u;
+                while (off < len && pg->line_count < maxl) {
+                    size_t take = len - off;
+                    if (take > cols) {
+                        take = cols;
+                        while (take > 0u && s[off + take] != ' ') take--;
+                        if (take == 0u) take = cols;
+                    }
+                    if (take >= D64_BRF_LINE_CHARS) take = D64_BRF_LINE_CHARS - 1u;
+                    memcpy(pg->lines[pg->line_count], s + off, take);
+                    pg->lines[pg->line_count][take] = '\0';
+                    pg->colors[pg->line_count] = col;
+                    pg->line_count++;
+                    off += take;
+                    while (off < len && s[off] == ' ') off++;
+                }
+            }
+            p = (nl && nl < end) ? nl + 1 : end;
+        }
+        if (pg->line_count > 0u) {
+            (*npages)++;
+            emitted++;
+        } else {
+            break;
+        }
+    }
+}
+
 static void cook_ui_and_briefing(const d64_hog_t *hog)
 {
     static const char *pcx_names[D64_UI_COUNT] = {
         "menu.pcx", "brief01.pcx", "brief02.pcx", "brief03.pcx", "moon01.pcx",
         "descent.pcx", "venus01.pcx", "merc01.pcx", "scores.pcx", "stars.pcx", "end01.pcx"
+    };
+    /* Descent 2 320x200 PCX fallbacks when D1 briefing/planet PCX lumps are absent. */
+    static const char *pcx_fallbacks[D64_UI_COUNT] = {
+        "menu.pcx", "statback.pcx", "statback.pcx", "statback.pcx", "map.pcx",
+        "descent.pcx", "map.pcx", "map.pcx", "scores.pcx", "stars.pcx", "end01.pcx"
     };
     for (unsigned i = 0; i < D64_UI_COUNT; ++i) {
         size_t rlen = 0;
@@ -3689,6 +3864,8 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
         uint8_t pal[768];
         int decoded = 0;
         const uint8_t *raw = (hog && hog->file_data) ? d64_hog_find(hog, pcx_names[i], &rlen) : NULL;
+        if ((!raw || rlen == 0u) && hog && hog->file_data && pcx_fallbacks[i])
+            raw = d64_hog_find(hog, pcx_fallbacks[i], &rlen);
         if (raw && rlen > 0u) {
             uint16_t pw = 0, ph = 0;
             if (d64_pcx8_decode(raw, rlen, pix, sizeof(pix), &pw, &ph, pal) == 0 &&
@@ -3721,7 +3898,7 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
         pack_add(D64_FID_UI_BASE + i, buf, total);
     }
 
-    /* Decode & pre-wrap intro, per-level (1..7), credits, and ending pages offline. */
+    /* Decode & pre-wrap intro, per-level, credits, and ending pages offline. */
     d64_brf_page_t pages[D64_BRF_MAX_PAGES];
     memset(pages, 0, sizeof(pages));
     uint32_t npages = 0;
@@ -3729,7 +3906,7 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
     size_t tlen = 0;
     char *txt = decode_txb_alloc(hog, "briefing.txb", &tlen);
     if (txt) {
-        /* Intro briefing screens ($S1, $S2, $S3 robot showcase, $S4). */
+        /* D1 intro briefing screens ($S1, $S2, $S3 robot showcase, $S4). */
         parse_txb_screen(txt, tlen, 1u, D64_UI_BRIEF1, 14u, 152u, 46u, 7u,  D64_BRF_CAT_INTRO, 1u, pages, &npages);
         parse_txb_screen(txt, tlen, 2u, D64_UI_BRIEF2, 16u, 24u,  45u, 15u, D64_BRF_CAT_INTRO, 4u, pages, &npages);
         parse_txb_screen(txt, tlen, 3u, D64_UI_BRIEF3, 16u, 24u,  45u, 15u, D64_BRF_CAT_INTRO, 7u, pages, &npages);
@@ -3751,6 +3928,21 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
                              lvl_brf[i].lvl, lvl_brf[i].maxp, pages, &npages);
         }
         free(txt);
+    } else {
+        /* Descent 2 briefings: intro.txb + robot.txb */
+        char *itxt = decode_txb_alloc(hog, "intro.txb", &tlen);
+        if (itxt) {
+            parse_txb_subtitles(itxt, tlen, D64_UI_BRIEF1, D64_BRF_CAT_INTRO, 6u, pages, &npages);
+            free(itxt);
+        }
+        char *rtxt = decode_txb_alloc(hog, "robot.txb", &tlen);
+        if (rtxt) {
+            for (uint8_t lvl = 1u; lvl <= 24u && npages < D64_BRF_MAX_PAGES - 8u; ++lvl) {
+                parse_txb_screen(rtxt, tlen, lvl, D64_UI_BRIEF3, 16u, 22u, 45u, 15u,
+                                 lvl, 2u, pages, &npages);
+            }
+            free(rtxt);
+        }
     }
 
     /* Credits (credits.txb on stars.pcx). */
@@ -3790,11 +3982,17 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
         free(ctxt);
     }
 
-    /* Demo / Inner Planets Ending (ending.txb on end01.pcx). */
+    /* Ending (D1 ending.txb or D2 end.txb on end01.pcx). */
     char *etxt = decode_txb_alloc(hog, "ending.txb", &tlen);
     if (etxt) {
         parse_txb_screen(etxt, tlen, 1u, D64_UI_END1, 16u, 22u, 45u, 15u, D64_BRF_CAT_ENDING, 4u, pages, &npages);
         free(etxt);
+    } else {
+        etxt = decode_txb_alloc(hog, "end.txb", &tlen);
+        if (etxt) {
+            parse_txb_subtitles(etxt, tlen, D64_UI_END1, D64_BRF_CAT_ENDING, 4u, pages, &npages);
+            free(etxt);
+        }
     }
 
     if (npages == 0) {
@@ -3838,7 +4036,8 @@ static const int8_t k_cook_ima_index[16] = {
     -1, -1, -1, -1, 2, 4, 6, 8
 };
 
-static void cook_sfx(const d64_pig_t *pig, uint32_t *out_real_sfx)
+static void cook_sfx(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
+                     const d64_snd_t *snd, int is_s22, uint32_t *out_real_sfx)
 {
     static const char *names[D64_SFX_COUNT] = {
         "laser03",  "doorhit",  "shit01",   "missile1",
@@ -3859,12 +4058,22 @@ static void cook_sfx(const d64_pig_t *pig, uint32_t *out_real_sfx)
         NULL,       NULL,       NULL,       "mtrl01",
         NULL,       NULL,       NULL,       "beep02"
     };
+    /* Descent 2 HAM!.sounds[] logical sound IDs for each D64_SFX_* slot. */
+    static const uint8_t d2_ids[D64_SFX_COUNT] = {
+        10u,  27u,  71u,  130u,
+        144u, 81u,  11u,  32u,
+        16u,  115u, 12u,  25u,
+        24u,  34u,  23u,  132u,
+        26u,  31u,  17u,  141u,
+        91u,  62u,  157u, 93u,
+        14u,  170u, 160u, 153u
+    };
     if (out_real_sfx) *out_real_sfx = 0u;
     uint8_t *payloads[D64_SFX_COUNT] = { NULL };
     uint32_t sample_counts[D64_SFX_COUNT] = { 0 };
     uint32_t byte_lens[D64_SFX_COUNT] = { 0 };
     uint32_t sfx_flags[D64_SFX_COUNT] = { 0 };
-    uint8_t *tmp = (uint8_t *)malloc(65536u);
+    uint8_t *tmp = (uint8_t *)malloc(131072u);
     if (!tmp) {
         g_pack_err = 1;
         return;
@@ -3874,9 +4083,27 @@ static void cook_sfx(const d64_pig_t *pig, uint32_t *out_real_sfx)
     uint32_t total_samples = 0;
     for (unsigned i = 0; i < D64_SFX_COUNT; ++i) {
         size_t got = 0;
-        int ok = (pig && d64_pig_extract_sfx(pig, names[i], tmp, 65536u, &got) == 0 && got > 0);
-        if (!ok && pig && fallbacks[i])
-            ok = (d64_pig_extract_sfx(pig, fallbacks[i], tmp, 65536u, &got) == 0 && got > 0);
+        int ok = 0;
+        if (snd && tbl) {
+            uint8_t lid = d2_ids[i];
+            if (lid < tbl->nsounds && tbl->sounds[lid] != 0xffu) {
+                uint32_t sidx = (uint32_t)tbl->sounds[lid];
+                if (d64_snd_read_pcm(snd, sidx, tmp, 131072u, &got) == 0 && got > 0u)
+                    ok = 1;
+            }
+            if (ok && is_s22) {
+                size_t half = got / 2u;
+                for (size_t k = 0u; k < half; ++k)
+                    tmp[k] = tmp[k * 2u];
+                got = half;
+            }
+            if (got > 65536u)
+                got = 65536u;
+        } else if (pig) {
+            ok = (d64_pig_extract_sfx(pig, names[i], tmp, 65536u, &got) == 0 && got > 0);
+            if (!ok && fallbacks[i])
+                ok = (d64_pig_extract_sfx(pig, fallbacks[i], tmp, 65536u, &got) == 0 && got > 0);
+        }
         if (ok) {
             int64_t sum = 0;
             for (size_t k = 0; k < got; ++k)
@@ -4120,12 +4347,13 @@ int d64_cook_pack_mem(const uint8_t *hog_data, size_t hog_len,
     }
 
     uint32_t pof_ok = 0u, real_sfx = 0u, song_count = 0u;
-    cook_meshes(have_pig && !use_synth ? &pig : NULL, pig_tbl, pal_rgb, &pof_ok);
+    cook_meshes(have_pig && !use_synth ? &pig : NULL, pig_tbl, pal_rgb, 0,
+                NULL, NULL, NULL, NULL, NULL, &pof_ok);
     cook_sprites(have_pig && !use_synth ? &pig : NULL, pig_tbl, pal_rgb);
-    cook_robots(pig_tbl);
+    cook_robots(pig_tbl, 0, NULL);
     cook_weapons(pig_tbl);
     cook_ui_and_briefing(have_hog && !use_synth ? &hog : NULL);
-    cook_sfx(have_pig && !use_synth ? &pig : NULL, &real_sfx);
+    cook_sfx(have_pig && !use_synth ? &pig : NULL, NULL, NULL, 0, &real_sfx);
 
     /* Cook MIDI music (MIDD + MIDB) directly via pure C99 cooker! */
     {
@@ -4290,24 +4518,385 @@ static int path_ok(const char *p)
     return 1;
 }
 
+static int find_file_ci(const char *dir, const char *want_name, char out[512])
+{
+    if (!dir || !dir[0] || !want_name || !want_name[0])
+        return 0;
+    size_t dlen = strlen(dir);
+    size_t n = strlen(want_name);
+    if (n >= 120u || dlen + n + 2u >= 512u)
+        return 0;
+
+    char cands[4][128];
+    memcpy(cands[0], want_name, n + 1u);
+    for (size_t i = 0; i <= n; ++i) {
+        char c = want_name[i];
+        cands[1][i] = (c >= 'a' && c <= 'z') ? (char)(c - ('a' - 'A')) : c;
+        cands[2][i] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+        cands[3][i] = (i == 0u && c >= 'a' && c <= 'z') ? (char)(c - ('a' - 'A'))
+                    : ((i > 0u && c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c);
+    }
+    for (int k = 0; k < 4; ++k) {
+        memcpy(out, dir, dlen);
+        out[dlen] = '/';
+        memcpy(out + dlen + 1u, cands[k], n + 1u);
+        if (path_ok(out))
+            return 1;
+    }
+    out[0] = '\0';
+    return 0;
+}
+
+static int find_d2_files(const char *dir, char hog_out[512], char ham_out[512])
+{
+    if (!dir || !dir[0])
+        return 0;
+    hog_out[0] = ham_out[0] = '\0';
+    return find_file_ci(dir, "DESCENT2.HOG", hog_out) &&
+           find_file_ci(dir, "DESCENT2.HAM", ham_out);
+}
+
 static int find_data_files(const char *dir, char hog_out[512], char pig_out[512])
 {
-    static const char *hnames[2] = { "DESCENT.HOG", "descent.hog" };
-    static const char *pnames[2] = { "DESCENT.PIG", "descent.pig" };
     if (!dir || !dir[0])
         return 0;
     hog_out[0] = pig_out[0] = '\0';
-    for (int i = 0; i < 2; ++i) {
-        snprintf(hog_out, 512, "%s/%s", dir, hnames[i]);
-        if (path_ok(hog_out)) break;
-        hog_out[0] = '\0';
+    return find_file_ci(dir, "DESCENT.HOG", hog_out) &&
+           find_file_ci(dir, "DESCENT.PIG", pig_out);
+}
+
+static uint32_t parse_d2_mn2(const d64_hog_t *hog, char names_out[][32], uint32_t max_levels)
+{
+    size_t mlen = 0u;
+    const uint8_t *raw = hog ? d64_hog_find(hog, "d2.mn2", &mlen) : NULL;
+    if (!raw || mlen == 0u)
+        return 0u;
+
+    uint32_t want = 0u, got = 0u;
+    int in_levels = 0;
+    const char *p = (const char *)raw;
+    const char *end = p + mlen;
+
+    while (p < end && got < max_levels) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *le = nl ? nl : end;
+        const char *s = p;
+        while (s < le && (*s == ' ' || *s == '\t')) s++;
+        size_t len = (size_t)(le - s);
+        while (len > 0u && (s[len - 1u] == '\r' || s[len - 1u] == ' ' || s[len - 1u] == '\t'))
+            len--;
+        p = nl ? nl + 1 : end;
+
+        if (len == 0u || s[0] == ';')
+            continue;
+        if (!in_levels) {
+            if (len >= 10u && strncmp(s, "num_levels", 10) == 0) {
+                const char *eq = (const char *)memchr(s, '=', len);
+                if (eq) {
+                    long v = strtol(eq + 1, NULL, 10);
+                    if (v > 0) {
+                        want = (uint32_t)v;
+                        if (want > max_levels) want = max_levels;
+                        in_levels = 1;
+                    }
+                }
+            }
+        } else {
+            if (len >= 11u && strncmp(s, "num_secrets", 11) == 0)
+                break;
+            size_t flen = len;
+            for (size_t k = 0u; k < flen; ++k) {
+                if (s[k] == ',' || s[k] == ';' || s[k] == ' ' || s[k] == '\t') {
+                    flen = k;
+                    break;
+                }
+            }
+            if (flen > 0u && flen < 32u) {
+                memcpy(names_out[got], s, flen);
+                names_out[got][flen] = '\0';
+                got++;
+                if (got >= want)
+                    break;
+            }
+        }
     }
-    for (int i = 0; i < 2; ++i) {
-        snprintf(pig_out, 512, "%s/%s", dir, pnames[i]);
-        if (path_ok(pig_out)) break;
-        pig_out[0] = '\0';
+    return got;
+}
+
+typedef struct {
+    char      name[32];
+    d64_pig_t pig;
+    int       valid;
+} d2_pig_cache_entry_t;
+
+static int str_eq_ci_cook(const char *a, const char *b)
+{
+    while (*a && *b) {
+        int ca = (*a >= 'A' && *a <= 'Z') ? (*a + ('a' - 'A')) : *a;
+        int cb = (*b >= 'A' && *b <= 'Z') ? (*b + ('a' - 'A')) : *b;
+        if (ca != cb) return 0;
+        a++; b++;
     }
-    return hog_out[0] && pig_out[0];
+    return *a == '\0' && *b == '\0';
+}
+
+static const d64_pig_t *d2_get_planet_pig(const char *data_dir, const char *pal_name,
+                                          const d64_pig_tables_t *tbl,
+                                          d2_pig_cache_entry_t cache[8], unsigned *ncache,
+                                          const d64_pig_t *fallback_pig)
+{
+    if (!pal_name || !pal_name[0])
+        return fallback_pig;
+    char pig_fname[32];
+    size_t i = 0u;
+    while (pal_name[i] && pal_name[i] != '.' && i + 5u < sizeof(pig_fname)) {
+        pig_fname[i] = pal_name[i];
+        i++;
+    }
+    memcpy(pig_fname + i, ".PIG", 5u);
+
+    for (unsigned c = 0u; c < *ncache; ++c) {
+        if (str_eq_ci_cook(cache[c].name, pig_fname))
+            return cache[c].valid ? &cache[c].pig : fallback_pig;
+    }
+
+    if (*ncache < 8u) {
+        d2_pig_cache_entry_t *ent = &cache[(*ncache)++];
+        memset(ent, 0, sizeof(*ent));
+        snprintf(ent->name, sizeof(ent->name), "%s", pig_fname);
+        char fpath[512];
+        if (find_file_ci(data_dir, pig_fname, fpath) &&
+            d64_pig_open(fpath, &ent->pig) == 0 &&
+            d64_pig_attach_ham_textures(&ent->pig, tbl) == 0) {
+            ent->valid = 1;
+            printf("cook: loaded D2 planet PIG %s (%u bitmaps)\n", pig_fname, (unsigned)ent->pig.nbitmaps);
+            return &ent->pig;
+        }
+        d64_pig_close(&ent->pig);
+    }
+    return fallback_pig;
+}
+
+static int cook_d2_dir(const char *data_dir, const char *hog_path, const char *ham_path,
+                       const uint8_t *gmbk_data, size_t gmbk_len,
+                       uint8_t **out_pack, size_t *out_len, d64_cook_info_t *info)
+{
+    if (out_pack) *out_pack = NULL;
+    if (out_len)  *out_len  = 0u;
+    if (info)     memset(info, 0, sizeof(*info));
+
+    pack_reset();
+
+    d64_hog_t hog;
+    memset(&hog, 0, sizeof(hog));
+    if (d64_hog_open(hog_path, &hog) != 0) {
+        fprintf(stderr, "cook: failed opening %s\n", hog_path);
+        return -1;
+    }
+
+    uint8_t *ham_buf = NULL;
+    size_t ham_len = 0u;
+    if (read_entire_file(ham_path, &ham_buf, &ham_len) != 0) {
+        fprintf(stderr, "cook: failed reading %s\n", ham_path);
+        d64_hog_close(&hog);
+        return -1;
+    }
+
+    d64_pig_tables_t *tbl = (d64_pig_tables_t *)calloc(1, sizeof(*tbl));
+    if (!tbl || d64_ham_parse(ham_buf, ham_len, tbl) != 0) {
+        fprintf(stderr, "cook: failed parsing HAM! v3 %s\n", ham_path);
+        free(tbl);
+        free(ham_buf);
+        d64_hog_close(&hog);
+        return -1;
+    }
+
+    printf("cook: detected Descent 2 Registered HAM! v3 (tmaps=%u sounds=%u vclips=%u eclips=%u wclips=%u robots=%u weapons=%u powerups=%u pofs=%u objbm=%u reactors=%u ship=%d)\n",
+           tbl->ntmaps, tbl->nsounds, tbl->nvclips, tbl->neffects, tbl->nwall_anims,
+           tbl->nrobots, tbl->nweapons, tbl->npowerups, tbl->npofs,
+           tbl->nobj_bitmaps, tbl->nreactors, (int)tbl->player_ship_model);
+
+    uint8_t base_pal[768];
+    make_synth_pal(base_pal);
+    if (d64_pal_load_named_mem(&hog, "groupa.256", base_pal) != 0)
+        (void)d64_pal_load_named_mem(&hog, "default.256", base_pal);
+
+    d2_pig_cache_entry_t pig_cache[8];
+    unsigned npig_cache = 0u;
+    memset(pig_cache, 0, sizeof(pig_cache));
+    const d64_pig_t *groupa_pig = d2_get_planet_pig(data_dir, "GROUPA.256", tbl,
+                                                    pig_cache, &npig_cache, NULL);
+
+    d64_snd_t snd;
+    memset(&snd, 0, sizeof(snd));
+    int have_snd = 0, is_s22 = 0;
+    char snd_path[512];
+    if (find_file_ci(data_dir, "DESCENT2.S11", snd_path) && d64_snd_open(snd_path, &snd) == 0) {
+        have_snd = 1;
+        printf("cook: opened %s (%u DSND samples @ 11025 Hz)\n", snd_path, (unsigned)snd.nsounds);
+    } else if (find_file_ci(data_dir, "DESCENT2.S22", snd_path) && d64_snd_open(snd_path, &snd) == 0) {
+        have_snd = 1;
+        is_s22 = 1;
+        printf("cook: opened %s (%u DSND samples @ 22050 Hz, 2:1 downsample)\n", snd_path, (unsigned)snd.nsounds);
+    }
+
+    char mn2_names[D64_MAX_LEVELS][32];
+    uint32_t n_mn2 = parse_d2_mn2(&hog, mn2_names, D64_MAX_LEVELS);
+    if (n_mn2 == 0u) {
+        /* Fallback canonical 24 main campaign .rl2 filenames */
+        static const char k_sets[6] = { 'a', 'b', 'c', 'd', 'e', 'f' };
+        for (uint32_t s = 0u; s < 6u && n_mn2 < D64_MAX_LEVELS; ++s) {
+            for (uint32_t m = 1u; m <= 4u && n_mn2 < D64_MAX_LEVELS; ++m)
+                snprintf(mn2_names[n_mn2++], 32, "d2lev%c-%u.rl2", k_sets[s], m);
+        }
+    }
+
+    uint8_t used_robots[D64_MAX_ROBOT_TYPES];
+    uint8_t used_reactors[D64_MAX_REACTORS];
+    memset(used_robots, 0, sizeof(used_robots));
+    memset(used_reactors, 0, sizeof(used_reactors));
+    used_reactors[0] = 1u;
+
+    uint32_t level_count = 0u;
+    d64_rdl_mine_t *mine = (d64_rdl_mine_t *)malloc(sizeof(*mine));
+    d64_rdl_game_t *game = (d64_rdl_game_t *)malloc(sizeof(*game));
+    if (mine && game) {
+        for (uint32_t li = 0u; li < n_mn2; ++li) {
+            size_t llen = 0u;
+            const uint8_t *lvl = d64_hog_find(&hog, mn2_names[li], &llen);
+            if (!lvl || llen == 0u)
+                continue;
+            if (d64_rdl_parse_mine(lvl, llen, mine) != 0) {
+                printf("cook: WARNING failed parsing RL2 mine %s\n", mn2_names[li]);
+                continue;
+            }
+            int has_game = (d64_rdl_parse_game(lvl, llen, game) == 0);
+            if (has_game) {
+                for (uint16_t oi = 0u; oi < game->nobjects; ++oi) {
+                    const d64_rdl_object_t *o = &game->objects[oi];
+                    if (o->type == D64_RDL_OBJ_ROBOT) {
+                        if (o->id < D64_MAX_ROBOT_TYPES)
+                            used_robots[o->id] = 1u;
+                        if (o->contains_type == D64_RDL_OBJ_ROBOT &&
+                            o->contains_id < D64_MAX_ROBOT_TYPES)
+                            used_robots[o->contains_id] = 1u;
+                    } else if (o->type == D64_RDL_OBJ_CNTRLCEN) {
+                        if (o->id < D64_MAX_REACTORS)
+                            used_reactors[o->id] = 1u;
+                    }
+                }
+                for (uint16_t mi = 0u; mi < game->nmatcens; ++mi) {
+                    for (unsigned b = 0u; b < 32u; ++b) {
+                        if ((game->matcens[mi].robot_flags & (1u << b)) && b < D64_MAX_ROBOT_TYPES)
+                            used_robots[b] = 1u;
+                        if ((game->matcens[mi].robot_flags_hi & (1u << b)) && (b + 32u) < D64_MAX_ROBOT_TYPES)
+                            used_robots[b + 32u] = 1u;
+                    }
+                }
+            }
+
+            uint8_t lvl_pal[768];
+            memcpy(lvl_pal, base_pal, sizeof(lvl_pal));
+            if (mine->palette_name[0]) {
+                if (d64_pal_load_named_mem(&hog, mine->palette_name, lvl_pal) != 0)
+                    memcpy(lvl_pal, base_pal, sizeof(lvl_pal));
+            }
+            const d64_pig_t *lvl_pig = d2_get_planet_pig(data_dir, mine->palette_name, tbl,
+                                                         pig_cache, &npig_cache, groupa_pig);
+            if (cook_level((uint16_t)level_count, &hog, mine, has_game ? game : NULL,
+                           lvl_pig, tbl, lvl_pal) == 0) {
+                level_count++;
+            }
+        }
+    }
+    free(mine);
+    free(game);
+
+    /* Also mark any robot spawned by contains_type == ROBOT on an already-used robot archetype. */
+    for (unsigned r = 0u; r < tbl->nrobots && r < D64_MAX_ROBOT_TYPES; ++r) {
+        if (used_robots[r] && tbl->robots[r].contains_type == (int8_t)D64_RDL_OBJ_ROBOT &&
+            tbl->robots[r].contains_id >= 0 && (uint32_t)tbl->robots[r].contains_id < D64_MAX_ROBOT_TYPES) {
+            used_robots[(uint32_t)tbl->robots[r].contains_id] = 1u;
+        }
+    }
+
+    if (level_count == 0u) {
+        fprintf(stderr, "cook: D2 produced 0 levels\n");
+        if (have_snd) d64_snd_close(&snd);
+        for (unsigned c = 0u; c < npig_cache; ++c) d64_pig_close(&pig_cache[c].pig);
+        free(tbl);
+        free(ham_buf);
+        d64_hog_close(&hog);
+        pack_reset();
+        return -1;
+    }
+
+    uint8_t  robot_mesh_slot[D64_ROB_MAX];
+    uint8_t  reactor_mesh_slot[D64_MAX_REACTORS];
+    uint32_t reactor_mesh_base = 0u;
+    uint32_t pof_ok = 0u, real_sfx = 0u, song_count = 0u;
+
+    cook_meshes(groupa_pig, tbl, base_pal, 1, used_robots, used_reactors,
+                robot_mesh_slot, reactor_mesh_slot, &reactor_mesh_base, &pof_ok);
+    cook_sprites(groupa_pig, tbl, base_pal);
+    cook_robots(tbl, 1, robot_mesh_slot);
+    cook_weapons(tbl);
+    cook_ui_and_briefing(&hog);
+    cook_sfx(NULL, tbl, have_snd ? &snd : NULL, is_s22, &real_sfx);
+
+    {
+        uint8_t *midd = NULL, *midb = NULL;
+        size_t midd_len = 0u, midb_len = 0u;
+        if (d64_midi_cook_hog(&hog, gmbk_data, gmbk_len, 0,
+                              &midd, &midd_len, &midb, &midb_len, &song_count) == 0 &&
+            midd && midb && midd_len > 0u && midb_len > 0u) {
+            printf("cook: MIDI bank %u songs (MIDD=%uB MIDB=%uB)\n",
+                   song_count, (unsigned)midd_len, (unsigned)midb_len);
+            pack_add(D64_FID_MIDD, midd, (uint32_t)midd_len);
+            pack_add(D64_FID_MIDB, midb, (uint32_t)midb_len);
+        } else {
+            free(midd);
+            free(midb);
+        }
+    }
+
+    uint32_t tex_count = tbl->ntmaps;
+    if (have_snd) d64_snd_close(&snd);
+    for (unsigned c = 0u; c < npig_cache; ++c)
+        d64_pig_close(&pig_cache[c].pig);
+    free(tbl);
+    free(ham_buf);
+    d64_hog_close(&hog);
+
+    uint8_t *mbuf = (uint8_t *)calloc(1, sizeof(d64_manifest_hdr_t));
+    if (!mbuf) {
+        pack_reset();
+        return -1;
+    }
+    d64_manifest_hdr_t *mh = (d64_manifest_hdr_t *)mbuf;
+    mh->magic             = be32(D64_FTAB_MAGIC);
+    mh->version           = be32(D64_PACK_VERSION);
+    mh->level_count       = be32(level_count);
+    mh->ui_count          = be32(D64_UI_COUNT);
+    mh->sfx_count         = be32(D64_SFX_COUNT);
+    mh->flags             = be32(D64_GAME_FLAG_D2 | (song_count > 0u ? D64_GAME_FLAG_MIDI : 0u));
+    mh->reactor_mesh_base = be32(reactor_mesh_base);
+    memcpy(mh->reactor_meshes, reactor_mesh_slot, sizeof(mh->reactor_meshes));
+    pack_add(D64_FID_MANIFEST, mbuf, (uint32_t)sizeof(d64_manifest_hdr_t));
+
+    if (pack_serialize_mem(out_pack, out_len) != 0)
+        return -1;
+
+    if (info) {
+        info->edition     = D64_EDITION_D2_REG;
+        info->level_count = level_count;
+        info->pof_count   = pof_ok;
+        info->tex_count   = tex_count;
+        info->sfx_count   = real_sfx;
+        info->song_count  = song_count;
+        info->pack_bytes  = (uint32_t)(*out_len);
+    }
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -4340,40 +4929,51 @@ int main(int argc, char **argv)
     if (!out_path && !out_rom_path)
         out_path = "descent64.pack";
 
-    uint8_t *hog_buf = NULL, *pig_buf = NULL, *gmbk_buf = NULL;
-    size_t hog_len = 0u, pig_len = 0u, gmbk_len = 0u;
-
-    if (!use_synth) {
-        char hog_path[512] = { 0 }, pig_path[512] = { 0 };
-        const char *cands[] = { data_dir, "../data/demo", "data/demo", NULL };
-        for (int i = 0; i < 3; ++i) {
-            if (find_data_files(cands[i], hog_path, pig_path))
-                break;
-        }
-        if (hog_path[0] && pig_path[0]) {
-            if (read_entire_file(hog_path, &hog_buf, &hog_len) != 0 ||
-                read_entire_file(pig_path, &pig_buf, &pig_len) != 0) {
-                free(hog_buf); free(pig_buf);
-                hog_buf = pig_buf = NULL;
-                hog_len = pig_len = 0u;
-                use_synth = 1;
-            }
-        } else {
-            use_synth = 1;
-        }
-    }
-
+    uint8_t *gmbk_buf = NULL;
+    size_t gmbk_len = 0u;
     if (gmbk_path && read_entire_file(gmbk_path, &gmbk_buf, &gmbk_len) == 0)
         printf("cook: loaded GMBK bank %s (%u bytes)\n", gmbk_path, (unsigned)gmbk_len);
 
     uint8_t *pack_buf = NULL;
     size_t pack_len = 0u;
     d64_cook_info_t info;
-    int rc = d64_cook_pack_mem(hog_buf, hog_len, pig_buf, pig_len,
+    memset(&info, 0, sizeof(info));
+    int rc = -1;
+
+    char d2_hog[512] = { 0 }, d2_ham[512] = { 0 };
+    if (!use_synth && data_dir && find_d2_files(data_dir, d2_hog, d2_ham)) {
+        rc = cook_d2_dir(data_dir, d2_hog, d2_ham, gmbk_buf, gmbk_len,
+                         &pack_buf, &pack_len, &info);
+    } else {
+        uint8_t *hog_buf = NULL, *pig_buf = NULL;
+        size_t hog_len = 0u, pig_len = 0u;
+
+        if (!use_synth) {
+            char hog_path[512] = { 0 }, pig_path[512] = { 0 };
+            const char *cands[] = { data_dir, "../data/demo", "data/demo", NULL };
+            for (int i = 0; i < 3; ++i) {
+                if (find_data_files(cands[i], hog_path, pig_path))
+                    break;
+            }
+            if (hog_path[0] && pig_path[0]) {
+                if (read_entire_file(hog_path, &hog_buf, &hog_len) != 0 ||
+                    read_entire_file(pig_path, &pig_buf, &pig_len) != 0) {
+                    free(hog_buf); free(pig_buf);
+                    hog_buf = pig_buf = NULL;
+                    hog_len = pig_len = 0u;
+                    use_synth = 1;
+                }
+            } else {
+                use_synth = 1;
+            }
+        }
+
+        rc = d64_cook_pack_mem(hog_buf, hog_len, pig_buf, pig_len,
                                gmbk_buf, gmbk_len, use_synth,
                                &pack_buf, &pack_len, &info);
-    free(hog_buf);
-    free(pig_buf);
+        free(hog_buf);
+        free(pig_buf);
+    }
     free(gmbk_buf);
     if (rc != 0 || !pack_buf) {
         fprintf(stderr, "cook: failed cooking D64F pack\n");

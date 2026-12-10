@@ -15,7 +15,8 @@
 enum {
     D64_EDITION_SYNTH        = 0u,
     D64_EDITION_D1_SHAREWARE = 1u,
-    D64_EDITION_D1_REG       = 2u
+    D64_EDITION_D1_REG       = 2u,
+    D64_EDITION_D2_REG       = 3u
 };
 
 typedef struct {
