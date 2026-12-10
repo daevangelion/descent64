@@ -704,6 +704,9 @@ rdpq_triangle_change_buffer_done:
     xlogregs_gpr t0
 #endif
 
+#ifdef RDPQ_TRIANGLE_ON_EMIT
+    RDPQ_TRIANGLE_ON_EMIT
+#endif
     jr ra
     mtc0 prim_size, COP0_DMA_WRITE
 

@@ -485,8 +485,8 @@ ss2_tri_loop:
     lhu a1, %lo(SS2_SLOT_TABLE)+2(t0)
     lhu a2, %lo(SS2_SLOT_TABLE)+2(t1)
     lhu a3, %lo(SS2_SLOT_TABLE)+2(t2)
-    # The previous triangle may still be on its way out of the other buffer.
-    xori k0, TRI_BYTES
+    # k0 always indexes the free double-buffer slot; RDPQ_TRIANGLE_ON_EMIT flips
+    # it only when a new async DMA is actually launched.
     addiu s3, k0, %lo(SS2_TRI_BUF)
     addiu s6, 3
     jal RDPQ_Triangle_Send_Async
@@ -628,7 +628,6 @@ ss2_clip_fan:
     lhu a2, 0(s4)
     lhu a3, 2(s4)
     move a1, s2
-    xori k0, TRI_BYTES
     addiu s3, k0, %lo(SS2_TRI_BUF)
     addiu s4, 2
     jal RDPQ_Triangle_Send_Async
@@ -769,4 +768,5 @@ SS2_ClipIntersect:
 #define VTX_ATTR_INVWi       SLOT_INVW
 #define VTX_ATTR_INVWf       (SLOT_INVW+2)
 #define VTX_ATTR_CLIPFLAGS   SLOT_FLAGS
+#define RDPQ_TRIANGLE_ON_EMIT xori k0, TRI_BYTES
 #include "rsp_d3gpu_tri.inc"
