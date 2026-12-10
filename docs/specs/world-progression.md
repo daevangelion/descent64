@@ -18,6 +18,11 @@ Every wall-bearing segment side cooked from the mine data maps into a `d64_door_
 
 ### Key & Lock Enforcement
 - Key bitmask: `D64_KEY_BLUE` (`1<<0`), `D64_KEY_GOLD` (`1<<1`), `D64_KEY_RED` (`1<<2`).
+- Authentic Descent 1 `.rdl` key IDs & wall lock flags (`[data]`):
+  - Blue Key: powerup `id = 4` (`D64_SPR_KEY_BLUE = 4`), wall key flag `D64_RDL_WKEY_BLUE = 0x02`, grants/requires `D64_KEY_BLUE`.
+  - Red Key: powerup `id = 5` (`D64_SPR_KEY_RED = 5`), wall key flag `D64_RDL_WKEY_RED = 0x04`, grants/requires `D64_KEY_RED`.
+  - Gold Key: powerup `id = 6` (`D64_SPR_KEY_GOLD = 6`), wall key flag `D64_RDL_WKEY_GOLD = 0x08`, grants/requires `D64_KEY_GOLD`.
+  - HUD key badges display in authentic Descent 1 cockpit order: Blue (`B`), Gold (`G`), Red (`R`).
 - Approaching or shooting a key-locked door without the matching key displays `"BLUE/GOLD/RED KEY REQUIRED!"` and keeps the door sealed.
 - Approaching a reactor-sealed exit door before destroying the reactor displays `"DESTROY REACTOR TO OPEN EXIT!"`.
 - Opening a door emits `D64_SFX_DOOR` and increments `gs->doors_opened`.
@@ -174,8 +179,8 @@ Every level 1–7 is verified by `verify_demo_levels_completable()` in both host
 
 | Level | Mine Name | Planet Briefing | Required Keys | Objective |
 |---|---|---|---|---|
-| 1 | Lunar Outpost | `$S5` (`moon01.pcx`) | Gold | Destroy Reactor -> Exit Tunnel |
-| 2 | Lunar Scilab | `$S6` (`moon01.pcx`) | Blue, Gold | Destroy Reactor -> Exit Tunnel |
+| 1 | Lunar Outpost | `$S5` (`moon01.pcx`) | Red | Destroy Reactor -> Exit Tunnel |
+| 2 | Lunar Scilab | `$S6` (`moon01.pcx`) | Blue, Red | Destroy Reactor -> Exit Tunnel |
 | 3 | Lunar Military Base | `$S7` (`moon01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
 | 4 | Venus Atmospheric Lab | `$S8` (`venus01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
 | 5 | Venus Nickel-Iron Mine | `$S9` (`venus01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |

@@ -99,7 +99,8 @@
 - `+16`: `uint8_t type` (`1=BLASTABLE`, `2=DOOR`, `3=ILLUSION`, `4=OPEN`, `5=CLOSED`)
 - `+17`: `uint8_t flags` (`0x01=BLASTED`, `0x02=DOOR_OPENED`, `0x08=DOOR_LOCKED`, `0x10=DOOR_AUTO`)
 - `+18`: `uint8_t state`, `+19`: `uint8_t trigger` (`0xff` = none), `+20`: `uint8_t clip_num`
-- `+21`: `uint8_t keys` (`1=NONE`, `2=BLUE`, `4=GOLD`, `8=RED`)
+- `+21`: `uint8_t keys` (`1=NONE`, `2=BLUE`, `4=RED`, `8=GOLD`)
+- `[data]` Powerup object IDs for keys (`type == 7`): `4 = BLUE`, `5 = RED`, `6 = GOLD`.
 
 ### 3.3 Trigger Records (`54` bytes each)
 `[data]` Offsets within each record:

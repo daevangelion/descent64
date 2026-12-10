@@ -182,3 +182,16 @@ void d64_mat3_from_fwd(d64_mat3 *m, d64_vec3 fwd)
         : (d64_vec3){0, 0, D64_FIX_ONE};
     d64_mat3_orthonormalize(m);
 }
+
+void d64_mat3_from_fwd_up(d64_mat3 *m, d64_vec3 fwd, d64_vec3 up)
+{
+    m->f = d64_vec3_norm(fwd);
+    if (d64_vec3_len(up) >= 64) {
+        m->u = d64_vec3_norm(up);
+    } else {
+        m->u = d64_fix_abs(m->f.y) < 58000
+            ? (d64_vec3){0, D64_FIX_ONE, 0}
+            : (d64_vec3){0, 0, D64_FIX_ONE};
+    }
+    d64_mat3_orthonormalize(m);
+}

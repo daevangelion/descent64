@@ -61,5 +61,6 @@ void d64_mat3_identity(d64_mat3 *m);
 void d64_mat3_orthonormalize(d64_mat3 *m);
 void d64_mat3_rotate_local(d64_mat3 *m, int32_t pitch, int32_t yaw, int32_t roll);
 void d64_mat3_from_fwd(d64_mat3 *m, d64_vec3 fwd);
+void d64_mat3_from_fwd_up(d64_mat3 *m, d64_vec3 fwd, d64_vec3 up);
 
 #endif

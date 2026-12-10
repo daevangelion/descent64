@@ -164,8 +164,8 @@ static void fixup_level_endian(uint8_t *buf)
         for (int k = 0; k < 3; ++k) {
             rb[i].pos[k] = sws32(rb[i].pos[k]);
             rb[i].fwd[k] = sws16(rb[i].fwd[k]);
+            rb[i].up[k]  = sws16(rb[i].up[k]);
         }
-        rb[i].flags = sw16(rb[i].flags);
     }
 
     d64_entity_spawn_t *it = (d64_entity_spawn_t *)(buf + h->off_items);
@@ -174,8 +174,8 @@ static void fixup_level_endian(uint8_t *buf)
         for (int k = 0; k < 3; ++k) {
             it[i].pos[k] = sws32(it[i].pos[k]);
             it[i].fwd[k] = sws16(it[i].fwd[k]);
+            it[i].up[k]  = sws16(it[i].up[k]);
         }
-        it[i].flags = sw16(it[i].flags);
     }
 
     d64_door_spawn_t *dr = (d64_door_spawn_t *)(buf + h->off_doors);

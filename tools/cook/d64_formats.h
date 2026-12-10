@@ -271,8 +271,8 @@ typedef struct {
 
 #define D64_RDL_WKEY_NONE 0x01u
 #define D64_RDL_WKEY_BLUE 0x02u
-#define D64_RDL_WKEY_GOLD 0x04u
-#define D64_RDL_WKEY_RED  0x08u
+#define D64_RDL_WKEY_RED  0x04u
+#define D64_RDL_WKEY_GOLD 0x08u
 
 /* Trigger flags */
 #define D64_RDL_TFLAG_CONTROL_DOORS 0x0001u

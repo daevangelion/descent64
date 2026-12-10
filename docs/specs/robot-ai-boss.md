@@ -79,6 +79,23 @@ Each active robot maintains `ai_state` (`STILL`, `PURSUE`, `COMBAT`, `EVADE`, `M
 4. **Spider Mini-Spawn (`contains_type == 2`)**:
    - When `bot[2]` (Spider) dies, spawns `2` small fast mini-spiders (`hp=15`, `rad=3`) in its segment (into free `robots[]` slots) just like Descent 1!
 
+### 3.1 Full 6-DOF Robot Starting Orientation (`fvec` + `uvec`) & Guard Facing Contract (`[spec]`, `[data]`)
+Descent 1 mines twist freely in 6-DOF space (for example, `51` of `64` robots in Level 2 have tilted, sideways, or inverted `.rdl` `uvec` matching their local tunnel floor/ceiling). Reconstructing robot orientation from `fvec` alone with world `+Y` up rolls robots 90°–180° off their intended pose.
+- **Cooked spawn record (`include/d64/pack.h`, `tools/cook/cook_pack.c`, `engine/res/load_level.c`)**:
+  - Extend `d64_entity_spawn_t` to `32` bytes by storing BOTH `int16_t fwd[3]` (`o->orient[6..8] >> 2`, Q2.14) and `int16_t up[3]` (`o->orient[3..5] >> 2`, Q2.14), defaulting `up = { 0, 16384, 0 }` for synthetic entities and items. Endian-swap `up[0..2]` on host in `load_level.c`.
+- **Runtime robot orientation (`include/d64/game.h`, `engine/core/fixed.{h,c}`, `game/game.c`, `engine/render/render.c`)**:
+  - Store `d64_vec3 up` alongside `d64_vec3 fwd` on `d64_robot_t`, initialized from `e->up << 2` (or `(0, D64_FIX_ONE, 0)` if zero).
+  - Add `d64_mat3_from_fwd_up(d64_mat3 *m, d64_vec3 fwd, d64_vec3 up)` in `engine/core/fixed.{h,c}`: sets `m->f = d64_vec3_norm(fwd)`, uses `d64_vec3_norm(up)` as `m->u` when non-zero (else world `+Y`/`+Z` fallback), and calls `d64_mat3_orthonormalize(m)` (which handles near-collinearity cleanly).
+  - Render robots in `engine/render/render.c`, compute robot gun-point world offsets in `fire_robot_weapon()`, and orient exploding debris in `spawn_robot_debris()` via `d64_mat3_from_fwd_up(&rm, r->fwd, r->up)`.
+  - Whenever `r->fwd` smoothly turns via `smooth_turn_fwd()`, immediately re-orthogonalize `r->up` (`d64_mat3_from_fwd_up(&rm, r->fwd, r->up); r->up = rm.u;`) so robots keep their 6-DOF roll frame during combat instead of snapping to world `+Y`.
+  - When restoring a mid-level save (`d64_game_save_unpack`), restore `r->up` from matching `lvl->robots[i].up` (or `(0, D64_FIX_ONE, 0)`) and orthonormalize against the unpacked `r->fwd` without changing the 16-byte per-robot SRAM save layout.
+- **Stationary Guard Orientation Preservation (`game/game.c`)**:
+  - In `AI_PURSUE` (`awareness > 0` without direct LOS), if `r->still_guard != 0u` (`AIB_STILL`), do **NOT** rotate `r->fwd` toward `path_seg` (which otherwise turns stationary guards into adjacent walls/corners on distant gunfire noise); hold their authentic `.rdl` guard orientation until they gain clear LOS to the player.
+- **Selftest verification (`engine/core/app.c`)**:
+  - Add deterministic `verify_keys_and_robot_orient(lvl)` (logged as `selftest-keys-orient: PASS/FAIL ...` and wired into `SELFTEST`) asserting:
+    1. Level 1's key item has `id == 5` (Red Key), grants `D64_KEY_RED` (not `D64_KEY_GOLD`), and Level 1's key-locked door requires `D64_KEY_RED`; synthetic pickup test confirms `id == 6` grants `D64_KEY_GOLD`.
+    2. Spawned Level 1 robots match their cooked `lvl->robots[i].fwd` and `lvl->robots[i].up` vectors, `d64_mat3_from_fwd_up` preserves a tilted/inverted `up` vector (`dot(rm.u, up) > 0.95`), and an `AIB_STILL` guard alerted without LOS holds its starting `fwd` orientation unchanged.
+
 ---
 
 ## 4. Authentic Mine Reactor (`OBJ_CNTRLCEN`) (`[spec]`)

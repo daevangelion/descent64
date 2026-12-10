@@ -87,8 +87,8 @@ enum {
     D64_SPR_SHIELD    = 2,
     D64_SPR_LASER     = 3,
     D64_SPR_KEY_BLUE  = 4,
-    D64_SPR_KEY_GOLD  = 5,
-    D64_SPR_KEY_RED   = 6,
+    D64_SPR_KEY_RED   = 5,
+    D64_SPR_KEY_GOLD  = 6,
     D64_SPR_CONC1     = 7,
     D64_SPR_CONC4     = 8,
     D64_SPR_QUAD      = 9,
@@ -339,19 +339,21 @@ typedef struct {
     uint16_t side_flags;
 } d64_coll_tri_t;
 
-/* Precomputed entity placement (28 bytes). */
+/* Precomputed entity placement (32 bytes). */
 typedef struct {
     uint8_t  type;
     uint8_t  id;
     uint16_t segnum;
     int32_t  pos[3];          /* Q16.16 */
     int16_t  fwd[3];          /* Q2.14 */
-    uint16_t flags;
+    int16_t  up[3];           /* Q2.14 */
+    uint8_t  flags;
     uint8_t  contains_type;
     uint8_t  contains_id;
     uint8_t  contains_count;
-    uint8_t  pad;
 } d64_entity_spawn_t;
+
+extern char d64_chk_entity_spawn_size[(sizeof(d64_entity_spawn_t) == 32u) ? 1 : -1];
 
 /* Precomputed door / wall / trigger placement (72 bytes). */
 typedef struct {

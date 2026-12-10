@@ -1237,6 +1237,162 @@ static int verify_portal_close_vis(const d64_level_view_t *lvl)
     return ok;
 }
 
+/* Verify authentic Red/Gold key mapping, 6-DOF robot orientation (fwd + up),
+ * and AIB_STILL guard orientation preservation when alerted without LOS. */
+static int verify_keys_and_robot_orient(const d64_level_view_t *lvl)
+{
+    int is_d1 = (d64_res_manifest()->flags & D64_GAME_FLAG_D1) != 0u;
+    int red_key_ok = 0, door_key_ok = 0, gold_key_ok = 0;
+    int spawn_orient_ok = 0, mat_up_ok = 0, guard_hold_ok = 0;
+    d64_pad_t idle;
+    memset(&idle, 0, sizeof(idle));
+
+    /* 1. Key ID & locked-door verification. */
+    d64_game_start(lvl, 1u, 1u, 0u);
+    {
+        d64_game_state_t *mut = d64_game_state_mut();
+        d64_ship_t *pl = &mut->players[0];
+        int key_idx = -1;
+        unsigned key_doors = 0u;
+        int all_key_doors_red = 1;
+
+        for (uint16_t r = 0u; r < mut->nrobots; ++r)
+            mut->robots[r].active = 0u;
+        pl->invuln_ticks = 600u;
+
+        for (uint16_t i = 0u; i < mut->nitems; ++i) {
+            if (mut->items[i].active && mut->items[i].ent_type == D64_ENT_POWERUP &&
+                (mut->items[i].id == 4u || mut->items[i].id == 5u || mut->items[i].id == 6u)) {
+                key_idx = (int)i;
+                break;
+            }
+        }
+        for (uint16_t d = 0u; d < mut->ndoors; ++d) {
+            uint8_t kbits = mut->doors[d].key_flags & (D64_KEY_BLUE | D64_KEY_GOLD | D64_KEY_RED);
+            if (kbits != 0u) {
+                key_doors++;
+                if (kbits != D64_KEY_RED)
+                    all_key_doors_red = 0;
+            }
+        }
+        door_key_ok = is_d1 ? (key_doors > 0u && all_key_doors_red) : 1;
+
+        /* Test Red Key pickup (Level 1 real item id==5 on D1, synthetic id==5 in synth mode). */
+        if (is_d1) {
+            if (key_idx >= 0 && mut->items[key_idx].id == 5u) {
+                for (uint16_t i = 0u; i < mut->nitems; ++i)
+                    if ((int)i != key_idx) mut->items[i].active = 0u;
+                pl->seg = mut->items[key_idx].seg;
+                pl->pos = mut->items[key_idx].pos;
+                pl->vel = (d64_vec3){ 0, 0, 0 };
+                pl->keys = 0u;
+                d64_game_tick(lvl, &idle, NULL);
+                red_key_ok = (pl->keys == D64_KEY_RED);
+            }
+        } else {
+            for (uint16_t i = 0u; i < mut->nitems; ++i)
+                mut->items[i].active = 0u;
+            if (mut->nitems == 0u) mut->nitems = 1u;
+            mut->items[0].active   = 1u;
+            mut->items[0].ent_type = D64_ENT_POWERUP;
+            mut->items[0].id       = 5u;
+            mut->items[0].seg      = pl->seg;
+            mut->items[0].pos      = pl->pos;
+            mut->items[0].vel      = (d64_vec3){ 0, 0, 0 };
+            pl->keys = 0u;
+            d64_game_tick(lvl, &idle, NULL);
+            red_key_ok = (pl->keys == D64_KEY_RED);
+        }
+
+        /* Synthetic Gold Key pickup test (id == 6 grants D64_KEY_GOLD). */
+        for (uint16_t i = 0u; i < mut->nitems; ++i)
+            mut->items[i].active = 0u;
+        if (mut->nitems == 0u) mut->nitems = 1u;
+        mut->items[0].active   = 1u;
+        mut->items[0].ent_type = D64_ENT_POWERUP;
+        mut->items[0].id       = 6u;
+        mut->items[0].seg      = pl->seg;
+        mut->items[0].pos      = pl->pos;
+        mut->items[0].vel      = (d64_vec3){ 0, 0, 0 };
+        pl->keys = 0u;
+        d64_game_tick(lvl, &idle, NULL);
+        gold_key_ok = (pl->keys == D64_KEY_GOLD);
+    }
+
+    /* 2. Spawned robot 6-DOF orientation, tilted/inverted d64_mat3_from_fwd_up, & guard facing. */
+    d64_game_start(lvl, 1u, 1u, 0u);
+    {
+        d64_game_state_t *mut = d64_game_state_mut();
+        int all_match = (mut->nrobots > 0u);
+        int guard_idx = -1;
+
+        for (uint16_t i = 0u; i < mut->nrobots && i < lvl->hdr->nrobots; ++i) {
+            const d64_entity_spawn_t *e = &lvl->robots[i];
+            d64_vec3 efwd = { (d64_fix)e->fwd[0] << 2, (d64_fix)e->fwd[1] << 2, (d64_fix)e->fwd[2] << 2 };
+            d64_vec3 eup  = { (d64_fix)e->up[0] << 2,  (d64_fix)e->up[1] << 2,  (d64_fix)e->up[2] << 2 };
+            d64_mat3 em;
+            if (eup.x == 0 && eup.y == 0 && eup.z == 0)
+                eup = (d64_vec3){ 0, D64_FIX_ONE, 0 };
+            d64_mat3_from_fwd_up(&em, efwd, eup);
+            if (d64_vec3_dot(mut->robots[i].fwd, em.f) <= 62259 ||
+                d64_vec3_dot(mut->robots[i].up, em.u) <= 62259) {
+                all_match = 0;
+            }
+            if (guard_idx < 0 && mut->robots[i].active &&
+                mut->robots[i].ent_type == D64_ENT_ROBOT && mut->robots[i].still_guard) {
+                guard_idx = (int)i;
+            }
+        }
+        spawn_orient_ok = all_match;
+
+        /* Verify d64_mat3_from_fwd_up preserves inverted & tilted up vectors (> 0.95). */
+        {
+            d64_vec3 f0   = { 0, 0, D64_FIX_ONE };
+            d64_vec3 u_inv  = { 0, -D64_FIX_ONE, 0 };
+            d64_vec3 u_tilt = d64_vec3_norm((d64_vec3){ D64_FIX_ONE, -D64_FIX_ONE, 0 });
+            d64_mat3 m_inv, m_tilt;
+            d64_mat3_from_fwd_up(&m_inv, f0, u_inv);
+            d64_mat3_from_fwd_up(&m_tilt, f0, u_tilt);
+            mat_up_ok = (d64_vec3_dot(m_inv.u, u_inv) > 62259) &&
+                        (d64_vec3_dot(m_tilt.u, u_tilt) > 62259);
+        }
+
+        /* Verify AIB_STILL guard alerted without LOS holds its starting fwd unchanged. */
+        if (guard_idx < 0 && !is_d1 && mut->nrobots > 0u) {
+            guard_idx = 0;
+            mut->robots[0].still_guard = 1u;
+        }
+        if (guard_idx >= 0) {
+            d64_robot_t *g = &mut->robots[guard_idx];
+            d64_vec3 orig_fwd = g->fwd;
+            uint16_t target_seg = lvl->hdr->spawn_seg;
+            if (g->seg < lvl->hdr->nsegs && lvl->segs[g->seg].portal_count > 0u) {
+                const d64_portal_t *pt = &lvl->portals[lvl->segs[g->seg].portal_first];
+                if (pt->neighbor_seg < lvl->hdr->nsegs)
+                    target_seg = pt->neighbor_seg;
+            }
+            for (uint16_t r = 0u; r < mut->nrobots; ++r)
+                if ((int)r != guard_idx) mut->robots[r].active = 0u;
+            mut->players[0].cloak_ticks = 300u; /* guarantees no visual LOS */
+            g->awareness     = 1u;
+            g->aware_decay   = 300u;
+            g->last_seen_seg = target_seg;
+            g->path_cd       = 0u;
+            for (uint32_t t = 0u; t < 10u; ++t)
+                d64_game_tick(lvl, &idle, NULL);
+            guard_hold_ok = (g->fwd.x == orig_fwd.x &&
+                             g->fwd.y == orig_fwd.y &&
+                             g->fwd.z == orig_fwd.z);
+        }
+    }
+
+    int ok = red_key_ok && door_key_ok && gold_key_ok && spawn_orient_ok && mat_up_ok && guard_hold_ok;
+    log_printf("selftest-keys-orient: %s (red_key=%d door_red=%d gold_key=%d spawn_orient=%d mat_up=%d guard_hold=%d)\n",
+               ok ? "PASS" : "FAIL", red_key_ok, door_key_ok, gold_key_ok,
+               spawn_orient_ok, mat_up_ok, guard_hold_ok);
+    return ok;
+}
+
 static void run_selftest(void)
 {
     /* 1. Verify `test` TLB code unit load -> call -> unload. */
@@ -1340,6 +1496,7 @@ static void run_selftest(void)
     int weapons_ok = verify_weapons_and_fx(lvl);
     int panels_ok  = verify_panels_and_difficulty(lvl);
     int save_ok    = verify_save_and_roster(lvl);
+    int keys_orient_ok = verify_keys_and_robot_orient(lvl);
     d64_game_start(lvl, 1u, 1u, 1u);
 
     d64_render_stats_t st;
@@ -1408,6 +1565,7 @@ static void run_selftest(void)
             rb->pos.y      = p1->pos.y + d64_fix_mul(p1->orient.f.y, D64_I2F(22)) - d64_fix_mul(p1->orient.r.y, D64_I2F(5));
             rb->pos.z      = p1->pos.z + d64_fix_mul(p1->orient.f.z, D64_I2F(22)) - d64_fix_mul(p1->orient.r.z, D64_I2F(5));
             rb->fwd        = (d64_vec3){ -p1->orient.f.x, -p1->orient.f.y, -p1->orient.f.z };
+            rb->up         = p1->orient.u;
         }
         if (i_idx >= 0) {
             saved_it = mut->items[i_idx];
@@ -1491,7 +1649,7 @@ static void run_selftest(void)
     code_log();
     d64_music_report();
 
-    int pass = midi_ok && demo_ok && walls_ok && portal_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
+    int pass = midi_ok && demo_ok && walls_ok && portal_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && keys_orient_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
                (st.gpu.triangles >= 12u) && (gs->players[0].shots_fired >= 1u);
     log_printf("SELFTEST %s hash=%08lx mode=%s\n",
                pass ? "PASS" : "FAIL", (unsigned long)hash_1p,

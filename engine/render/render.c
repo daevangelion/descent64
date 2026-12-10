@@ -198,8 +198,8 @@ static unsigned item_to_spr_slot(uint8_t ent_type, uint8_t id)
     case 2u:  return D64_SPR_SHIELD;
     case 3u:  return D64_SPR_LASER;
     case 4u:  return D64_SPR_KEY_BLUE;
-    case 5u:  return D64_SPR_KEY_GOLD;
-    case 6u:  return D64_SPR_KEY_RED;
+    case 5u:  return D64_SPR_KEY_RED;
+    case 6u:  return D64_SPR_KEY_GOLD;
     case 10u: return D64_SPR_CONC1;
     case 11u: return D64_SPR_CONC4;
     case 12u: return D64_SPR_QUAD;
@@ -579,7 +579,7 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
             draw_entity_mesh(mb, D64_MESH_REACTOR, cam, r->pos, &rm, 0xffffu);
         } else {
             unsigned mid = (r->type < D64_ROB_COUNT) ? (unsigned)r->type : 0u;
-            d64_mat3_from_fwd(&rm, r->fwd);
+            d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
             draw_entity_mesh(mb, mid, cam, r->pos, &rm, 0xffffu);
         }
     }

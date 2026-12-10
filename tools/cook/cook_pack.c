@@ -1561,6 +1561,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                         for (int k = 0; k < 3; ++k) {
                             e->pos[k] = o->pos[k];
                             e->fwd[k] = (int16_t)(o->orient[6 + k] >> 2);
+                            e->up[k]  = (int16_t)(o->orient[3 + k] >> 2);
                         }
                     }
                 } else if (o->type == D64_RDL_OBJ_POWERUP || o->type == D64_RDL_OBJ_HOSTAGE) {
@@ -1574,6 +1575,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                         for (int k = 0; k < 3; ++k) {
                             e->pos[k] = o->pos[k];
                             e->fwd[k] = 0;
+                            e->up[k]  = (k == 1) ? 16384 : 0;
                         }
                     }
                 }
@@ -1589,6 +1591,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             e->pos[1] = D64_I2F(segs[s].sphere_center[1]);
             e->pos[2] = D64_I2F(segs[s].sphere_center[2]);
             e->fwd[2] = -16384;
+            e->up[1]  = 16384;
         }
         for (uint16_t s = 2; s < nsegs && nitems < 4; s += 4) {
             d64_entity_spawn_t *e = &items[nitems++];
@@ -1597,6 +1600,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             e->pos[0] = D64_I2F(segs[s].sphere_center[0]);
             e->pos[1] = D64_I2F(segs[s].sphere_center[1]);
             e->pos[2] = D64_I2F(segs[s].sphere_center[2]);
+            e->up[1]  = 16384;
         }
     }
 
@@ -2007,24 +2011,34 @@ found_exit_seg:
 
     d64_entity_spawn_t *orb = (d64_entity_spawn_t *)(lbuf + off_robots);
     for (uint16_t i = 0; i < nrobots; ++i) {
-        orb[i].type = robots[i].type; orb[i].id = robots[i].id;
-        orb[i].segnum = be16(robots[i].segnum); orb[i].flags = be16(robots[i].flags);
-        for (int k = 0; k < 3; ++k) { orb[i].pos[k] = bes32(robots[i].pos[k]); orb[i].fwd[k] = bes16(robots[i].fwd[k]); }
+        orb[i].type   = robots[i].type;
+        orb[i].id     = robots[i].id;
+        orb[i].segnum = be16(robots[i].segnum);
+        orb[i].flags  = robots[i].flags;
+        for (int k = 0; k < 3; ++k) {
+            orb[i].pos[k] = bes32(robots[i].pos[k]);
+            orb[i].fwd[k] = bes16(robots[i].fwd[k]);
+            orb[i].up[k]  = bes16(robots[i].up[k]);
+        }
         orb[i].contains_type  = robots[i].contains_type;
         orb[i].contains_id    = robots[i].contains_id;
         orb[i].contains_count = robots[i].contains_count;
-        orb[i].pad            = 0u;
     }
 
     d64_entity_spawn_t *oit = (d64_entity_spawn_t *)(lbuf + off_items);
     for (uint16_t i = 0; i < nitems; ++i) {
-        oit[i].type = items[i].type; oit[i].id = items[i].id;
-        oit[i].segnum = be16(items[i].segnum); oit[i].flags = be16(items[i].flags);
-        for (int k = 0; k < 3; ++k) { oit[i].pos[k] = bes32(items[i].pos[k]); oit[i].fwd[k] = bes16(items[i].fwd[k]); }
+        oit[i].type   = items[i].type;
+        oit[i].id     = items[i].id;
+        oit[i].segnum = be16(items[i].segnum);
+        oit[i].flags  = items[i].flags;
+        for (int k = 0; k < 3; ++k) {
+            oit[i].pos[k] = bes32(items[i].pos[k]);
+            oit[i].fwd[k] = bes16(items[i].fwd[k]);
+            oit[i].up[k]  = bes16(items[i].up[k]);
+        }
         oit[i].contains_type  = 0u;
         oit[i].contains_id    = 0u;
         oit[i].contains_count = 0u;
-        oit[i].pad            = 0u;
     }
 
     d64_door_spawn_t *odr = (d64_door_spawn_t *)(lbuf + off_doors);
@@ -3083,7 +3097,7 @@ static void make_synth_sprite_32(unsigned slot, uint8_t out[1024])
             int ady = dy < 0 ? -dy : dy;
             int r2 = dx * dx + dy * dy;
             int man = adx + ady;
-            if (slot >= D64_SPR_KEY_BLUE && slot <= D64_SPR_KEY_RED) {
+            if (slot >= D64_SPR_KEY_BLUE && slot <= D64_SPR_KEY_GOLD) {
                 /* Recognizable key silhouette */
                 int ring = (dx + 5) * (dx + 5) + dy * dy;
                 int shaft = (x >= 14 && x <= 28 && y >= 14 && y <= 18);

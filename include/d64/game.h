@@ -165,6 +165,7 @@ typedef struct {
     d64_vec3 pos;
     d64_vec3 vel;
     d64_vec3 fwd;
+    d64_vec3 up;
     uint16_t seg;
     uint8_t  active;
     uint8_t  type;           /* RDL robot ID */

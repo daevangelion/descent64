@@ -1121,20 +1121,25 @@ static uint16_t bfs_find_teleport_seg(const d64_level_view_t *lvl, uint16_t boss
 
 static void init_robot_from_def(d64_robot_t *r, uint8_t ent_type, uint8_t type_id,
                                 uint16_t ent_flags, uint8_t c_type, uint8_t c_id, uint8_t c_count,
-                                uint16_t seg, d64_vec3 pos, d64_vec3 fwd, uint16_t idx)
+                                uint16_t seg, d64_vec3 pos, d64_vec3 fwd, d64_vec3 up, uint16_t idx)
 {
     static const uint16_t k_diff_hp_pct[5] = { 75u, 90u, 100u, 115u, 130u };
     static const int16_t  k_boss_hp[5]     = { 1200, 1500, 2000, 2400, 2800 };
     const d64_robot_bank_t *rb = d64_res_robot_defs();
     uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
+    d64_mat3 rm;
 
     memset(r, 0, sizeof(*r));
+    if (up.x == 0 && up.y == 0 && up.z == 0)
+        up = (d64_vec3){ 0, D64_FIX_ONE, 0 };
+    d64_mat3_from_fwd_up(&rm, fwd, up);
     r->active        = 1u;
     r->type          = type_id;
     r->ent_type      = ent_type;
     r->seg           = seg;
     r->pos           = pos;
-    r->fwd           = fwd;
+    r->fwd           = rm.f;
+    r->up            = rm.u;
     r->ai_state      = D64_AI_STILL;
     r->awareness     = 0u;
     r->aware_decay   = 0u;
@@ -1272,7 +1277,7 @@ static void spawn_robot_debris(const d64_robot_t *r, uint32_t seed)
         if (r->fwd.x == 0 && r->fwd.y == 0 && r->fwd.z == 0)
             d64_mat3_identity(&d->orient);
         else
-            d64_mat3_from_fwd(&d->orient, r->fwd);
+            d64_mat3_from_fwd_up(&d->orient, r->fwd, r->up);
 
         life = (uint8_t)(45u + ((prng_next(&seed) >> 16) % 30u));
         d->seg      = r->seg;
@@ -1351,12 +1356,17 @@ void d64_game_start_match(const d64_level_view_t *lvl, const d64_match_t *match)
     for (i = 0u; i < gs->nrobots; ++i) {
         const d64_entity_spawn_t *e = &lvl->robots[i];
         d64_vec3 pos = { e->pos[0], e->pos[1], e->pos[2] };
-        d64_vec3 fwd = d64_vec3_norm((d64_vec3){
+        d64_vec3 fwd = {
             (d64_fix)e->fwd[0] << 2, (d64_fix)e->fwd[1] << 2, (d64_fix)e->fwd[2] << 2
-        });
+        };
+        d64_vec3 up = {
+            (d64_fix)e->up[0] << 2, (d64_fix)e->up[1] << 2, (d64_fix)e->up[2] << 2
+        };
+        if (up.x == 0 && up.y == 0 && up.z == 0)
+            up = (d64_vec3){ 0, D64_FIX_ONE, 0 };
         init_robot_from_def(&gs->robots[i], e->type, e->id, e->flags,
                             e->contains_type, e->contains_id, e->contains_count,
-                            e->segnum, pos, fwd, i);
+                            e->segnum, pos, fwd, up, i);
     }
 
     gs->nitems = lvl->hdr->nitems > D64_MAX_ITEMS ? D64_MAX_ITEMS : lvl->hdr->nitems;
@@ -2367,17 +2377,17 @@ static void collect_item(d64_ship_t *sh, d64_item_t *it, unsigned p)
             for (kp = 0u; kp < gs->player_count; ++kp) gs->players[kp].keys |= D64_KEY_BLUE;
         d64_game_notify("BLUE KEY ACQUIRED!");
         break;
-    case 5u: /* Gold Key */
-        sh->keys |= D64_KEY_GOLD;
-        if (gs->match.mode == D64_MODE_COOP)
-            for (kp = 0u; kp < gs->player_count; ++kp) gs->players[kp].keys |= D64_KEY_GOLD;
-        d64_game_notify("GOLD KEY ACQUIRED!");
-        break;
-    case 6u: /* Red Key */
+    case 5u: /* Red Key */
         sh->keys |= D64_KEY_RED;
         if (gs->match.mode == D64_MODE_COOP)
             for (kp = 0u; kp < gs->player_count; ++kp) gs->players[kp].keys |= D64_KEY_RED;
         d64_game_notify("RED KEY ACQUIRED!");
+        break;
+    case 6u: /* Gold Key */
+        sh->keys |= D64_KEY_GOLD;
+        if (gs->match.mode == D64_MODE_COOP)
+            for (kp = 0u; kp < gs->player_count; ++kp) gs->players[kp].keys |= D64_KEY_GOLD;
+        d64_game_notify("GOLD KEY ACQUIRED!");
         break;
     case 10u: /* Concussion x1 */
         sh->sec_ammo[D64_SEC_CONCUSSION] = (uint8_t)(sh->sec_ammo[D64_SEC_CONCUSSION] + 1u > 20u ? 20u : sh->sec_ammo[D64_SEC_CONCUSSION] + 1u);
@@ -2757,7 +2767,8 @@ static void damage_robot(const d64_level_view_t *lvl, d64_robot_t *bot, uint8_t 
                         if (k >= gs->nrobots)
                             gs->nrobots = (uint16_t)(k + 1u);
                         init_robot_from_def(&gs->robots[k], D64_ENT_ROBOT, mtype, 0u,
-                                            0u, 0u, 0u, dead_seg, mpos, bot->fwd, k);
+                                            0u, 0u, 0u, dead_seg, mpos, bot->fwd,
+                                            (d64_vec3){ 0, D64_FIX_ONE, 0 }, k);
                         gs->robots[k].hp            = 15;
                         gs->robots[k].max_hp        = 15;
                         gs->robots[k].radius        = 3u;
@@ -2997,7 +3008,8 @@ static void tick_fx_and_matcens(const d64_level_view_t *lvl)
                     if (k >= gs->nrobots)
                         gs->nrobots = (uint16_t)(k + 1u);
                     init_robot_from_def(&gs->robots[k], D64_ENT_ROBOT, rtype, 0u,
-                                        0u, 0u, 0u, mc->seg, mpos, (d64_vec3){ 0, 0, D64_FIX_ONE }, k);
+                                        0u, 0u, 0u, mc->seg, mpos, (d64_vec3){ 0, 0, D64_FIX_ONE },
+                                        (d64_vec3){ 0, D64_FIX_ONE, 0 }, k);
                     spawn_fx(mpos, mc->seg, 12u, 10u);
                     emit_sfx(D64_SFX_MATCEN, SHOT_OWNER_ROBOT, mpos);
                     break;
@@ -3224,7 +3236,7 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
         d64_fix gz = (d64_fix)def->gun_pts[gidx][2] << 13;
         d64_mat3 rm;
         r->gun_toggle ^= 1u;
-        d64_mat3_from_fwd(&rm, r->fwd);
+        d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
         if (gx != 0 || gy != 0 || gz != 0) {
             d64_fix lim = D64_I2F(r->radius >= 4u ? r->radius : 8u);
             gx = d64_fix_clamp(gx, -lim, lim);
@@ -3308,7 +3320,8 @@ static void boss_gate_helper(const d64_level_view_t *lvl, const d64_robot_t *bos
             if (i >= gs->nrobots)
                 gs->nrobots = (uint16_t)(i + 1u);
             init_robot_from_def(&gs->robots[i], D64_ENT_ROBOT, htype, 0u,
-                                0u, 0u, 0u, spawn_seg, hpos, boss->fwd, i);
+                                0u, 0u, 0u, spawn_seg, hpos, boss->fwd,
+                                (d64_vec3){ 0, D64_FIX_ONE, 0 }, i);
             gs->robots[i].awareness     = 2u;
             gs->robots[i].aware_decay   = 300u;
             gs->robots[i].last_seen_seg = boss->last_seen_seg;
@@ -3551,7 +3564,8 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                                            : (r->attack_type == 1u ? 36 : (r->is_boss ? 18 : 22)));
                 d64_mat3 rm;
                 r->fwd = smooth_turn_fwd(r->fwd, dir);
-                d64_mat3_from_fwd(&rm, dir);
+                d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
+                r->up = rm.u;
 
                 if (r->evade_dir == 0)
                     r->evade_dir = (i & 1u) ? 1 : -1;
@@ -3684,7 +3698,12 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                                                    ? (int32_t)def->max_speed[diff]
                                                    : (r->attack_type == 1u ? 32 : 20));
                         d64_fix pspd = (mspd * 3) >> 2;
-                        r->fwd = smooth_turn_fwd(r->fwd, pdir);
+                        if (!r->still_guard) {
+                            d64_mat3 rm;
+                            r->fwd = smooth_turn_fwd(r->fwd, pdir);
+                            d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
+                            r->up = rm.u;
+                        }
                         des_vel.x = d64_fix_mul(pdir.x, pspd);
                         des_vel.y = d64_fix_mul(pdir.y, pspd);
                         des_vel.z = d64_fix_mul(pdir.z, pspd);
@@ -4828,8 +4847,19 @@ int d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32
         else
             fwd = d64_vec3_norm(fwd);
 
-        init_robot_from_def(&gs->robots[i], ent_type, type, ent_flags,
-                            c_type, c_id, c_count, seg, pos, fwd, i);
+        {
+            d64_vec3 up = { 0, D64_FIX_ONE, 0 };
+            if (i < lvl->hdr->nrobots) {
+                const d64_entity_spawn_t *e = &lvl->robots[i];
+                if (e->up[0] != 0 || e->up[1] != 0 || e->up[2] != 0) {
+                    up.x = (d64_fix)e->up[0] << 2;
+                    up.y = (d64_fix)e->up[1] << 2;
+                    up.z = (d64_fix)e->up[2] << 2;
+                }
+            }
+            init_robot_from_def(&gs->robots[i], ent_type, type, ent_flags,
+                                c_type, c_id, c_count, seg, pos, fwd, up, i);
+        }
         gs->robots[i].hp         = hp;
         gs->robots[i].cloak_type = cloak_type;
         gs->robots[i].active     = 1u;
