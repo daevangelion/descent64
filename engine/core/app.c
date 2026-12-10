@@ -99,8 +99,15 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
     d64_font_draw(84, y0 + 2 * step, 1, cursor == 2 ? 0x2fe9u : 0xdedbu, cursor == 2 ? "> SAVE GAME" : "  SAVE GAME");
     d64_font_draw(84, y0 + 3 * step, 1, cursor == 3 ? 0x07ffu : 0xdedbu, cursor == 3 ? "> LOAD GAME" : "  LOAD GAME");
     d64_font_draw(84, y0 + 4 * step, 1, cursor == 4 ? 0xffe1u : 0xdedbu, cursor == 4 ? "> RESTART LEVEL" : "  RESTART LEVEL");
-    d64_snprintf(buf, sizeof(buf), "%s MUSIC: %s", cursor == 5 ? ">" : " ", g_d64_opts.music_on ? "ON" : "OFF");
-    d64_font_draw(84, y0 + 5 * step, 1, cursor == 5 ? 0xffe1u : 0xdedbu, buf);
+    {
+        const char *mus_lbl = !g_d64_opts.music_on
+                                  ? "OFF"
+                                  : (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI
+                                         ? "MIDI ONLY"
+                                         : (d64_music_sd_active() ? "SD WAV" : "AUTO (SD)"));
+        d64_snprintf(buf, sizeof(buf), "%s MUSIC: %s", cursor == 5 ? ">" : " ", mus_lbl);
+        d64_font_draw(84, y0 + 5 * step, 1, cursor == 5 ? 0xffe1u : 0xdedbu, buf);
+    }
     d64_snprintf(buf, sizeof(buf), "%s SOUND FX: %s", cursor == 6 ? ">" : " ", g_d64_opts.sfx_on ? "ON" : "OFF");
     d64_font_draw(84, y0 + 6 * step, 1, cursor == 6 ? 0xffe1u : 0xdedbu, buf);
     d64_snprintf(buf, sizeof(buf), "%s INVERT PITCH: %s", cursor == 7 ? ">" : " ", g_d64_opts.invert_pitch ? "YES" : "NO");
@@ -587,7 +594,8 @@ static int verify_pass3_parity(const d64_level_view_t *lvl)
     }
 
     int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
-    int ok = (fusion_dmg > (is_d2 ? 60 : 120)) && overload_ok && (max_smart_plasma >= 4u) &&
+    int ok = (fusion_dmg > (is_d2 ? 45 : 90) && fusion_dmg <= (is_d2 ? 60 : 120)) &&
+             overload_ok && (max_smart_plasma >= 4u) &&
              prox_delay_ok && prox_det_ok && spread_ok;
     log_printf("selftest-pass3: %s (fusion_dmg=%d overload=%d smart_plasma=%u prox_delay=%d prox_det=%d spread_hv=%d)\n",
                ok ? "PASS" : "FAIL", (int)fusion_dmg, overload_ok, max_smart_plasma,
@@ -981,6 +989,7 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
 
     /* 2. Create pilot "VIPER" in slot 1, record Level 0 clear -> verify unlocks & bests. */
     g_d64_opts.music_on     = 1u;
+    g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
     g_d64_opts.sfx_on       = 1u;
     g_d64_opts.invert_pitch = 0u;
     (void)d64_save_delete_pilot(1u);
@@ -998,8 +1007,9 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
                  p->best_score_x100[0] == 125u &&
                  p->best_time_sec[0] == 60u);
 
-    /* 3. Toggle invert_pitch=1, sync, corrupt newest ping-pong copy CRC32 -> verify failover. */
+    /* 3. Toggle invert_pitch=1 & music_source=MIDI, sync, corrupt newest ping-pong copy CRC32 -> verify failover. */
     g_d64_opts.invert_pitch = 1u;
+    g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
     d64_save_sync_options(0u);
     {
         uint32_t newest_off = d64_save_last_roster_offset();
@@ -1013,17 +1023,20 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
     int recovered = (p != NULL &&
                      strcmp(p->name, "VIPER") == 0 &&
                      p->unlocked_mask == 0x03u &&
-                     g_d64_opts.invert_pitch == 0u);
+                     g_d64_opts.invert_pitch == 0u &&
+                     g_d64_opts.music_source == D64_MUSIC_SRC_AUTO);
 
-    /* 4. Restore clean "VIPER" + invert_pitch=1 -> reload via d64_save_init() -> verify bit-for-bit. */
+    /* 4. Restore clean "VIPER" + invert_pitch=1 + music_source=MIDI -> reload via d64_save_init() -> verify bit-for-bit. */
     g_d64_opts.invert_pitch = 1u;
+    g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
     d64_save_sync_options(0u);
     d64_save_init();
     p = d64_save_active_pilot();
     int persisted = (p != NULL &&
                      strcmp(p->name, "VIPER") == 0 &&
                      p->unlocked_mask == 0x03u &&
-                     g_d64_opts.invert_pitch == 1u);
+                     g_d64_opts.invert_pitch == 1u &&
+                     g_d64_opts.music_source == D64_MUSIC_SRC_MIDI);
     failover_ok = recovered && persisted;
 
     /* 5. Mid-level save/load round-trip on Level 1. */
@@ -1099,6 +1112,7 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
 
     /* 6. Reset options & active pilot back to clean defaults for subsequent selftest runs. */
     g_d64_opts.music_on     = 1u;
+    g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
     g_d64_opts.sfx_on       = 1u;
     g_d64_opts.invert_pitch = 0u;
     (void)d64_save_select_pilot(0u);
@@ -1262,10 +1276,43 @@ static int verify_portal_close_vis(const d64_level_view_t *lvl)
         multi_ok = vis_has_seg(&vis, 0u) && vis_has_seg(&vis, 2u) && vis_has_seg(&vis, 3u);
     }
 
-    int ok = close_05_ok && plane_00_ok && oblique_20_ok && multi_ok;
-    log_printf("selftest-portal: %s (seg=%u->%u d05=%d d00=%d obl20=%d multi_expand=%d)\n",
+    /* 5. Aspect-preserving splitscreen & viewport focal invariant:
+     *    fx * vp.w * full_h == fy * vp.h * full_w (exact 1:1 physical aspect ratio). */
+    int focal_ok = 0;
+    {
+        d64_gpu_viewport_t vp_1p    = { 0, 0, 320, 240 };
+        d64_gpu_viewport_t vp_2p    = { 0, 0, 320, 120 };
+        d64_gpu_viewport_t vp_2p_hi = { 0, 0, 640, 200 };
+        d64_gpu_viewport_t vp_4p    = { 0, 0, 320, 200 };
+        d64_gpu_viewport_t vp_brf   = { 196, 62, 108, 108 };
+        d64_fix fx, fy;
+        int ok1, ok2, ok2h, ok4, okb;
+
+        d64_compute_view_focal(&vp_1p, 320, 240, &fx, &fy);
+        ok1 = (fx == 213 * D64_FIX_ONE && fy == 213 * D64_FIX_ONE);
+
+        d64_compute_view_focal(&vp_2p, 320, 240, &fx, &fy);
+        ok2 = (fx == 160 * D64_FIX_ONE && fy == 320 * D64_FIX_ONE &&
+               (int64_t)fx * vp_2p.w * 240 == (int64_t)fy * vp_2p.h * 320);
+
+        d64_compute_view_focal(&vp_2p_hi, 640, 400, &fx, &fy);
+        ok2h = (fx == 160 * D64_FIX_ONE && fy == 320 * D64_FIX_ONE &&
+                (int64_t)fx * vp_2p_hi.w * 400 == (int64_t)fy * vp_2p_hi.h * 640);
+
+        d64_compute_view_focal(&vp_4p, 640, 400, &fx, &fy);
+        ok4 = (fx == 213 * D64_FIX_ONE && fy == 213 * D64_FIX_ONE);
+
+        d64_compute_view_focal(&vp_brf, 320, 240, &fx, &fy);
+        okb = (fy == 213 * D64_FIX_ONE &&
+               (int64_t)fx * vp_brf.w * 240 == (int64_t)fy * vp_brf.h * 320);
+
+        focal_ok = ok1 && ok2 && ok2h && ok4 && okb;
+    }
+
+    int ok = close_05_ok && plane_00_ok && oblique_20_ok && multi_ok && focal_ok;
+    log_printf("selftest-portal: %s (seg=%u->%u d05=%d d00=%d obl20=%d multi_expand=%d focal=%d)\n",
                ok ? "PASS" : "FAIL", (unsigned)seg_a, (unsigned)seg_b,
-               close_05_ok, plane_00_ok, oblique_20_ok, multi_ok);
+               close_05_ok, plane_00_ok, oblique_20_ok, multi_ok, focal_ok);
     return ok;
 }
 
@@ -1645,11 +1692,24 @@ static int verify_sd_wav(void)
         }
     }
 
+    /* 3. Verify D64_MUSIC_SRC_MIDI forces GM MIDI and suppresses SD streaming cleanly. */
+    int midi_override_ok = 0;
+    {
+        d64_options_t saved_opts = g_d64_opts;
+        g_d64_opts.music_on     = 1u;
+        g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
+        d64_music_apply_options();
+        (void)d64_music_play("DESCENT", 1, 1);
+        midi_override_ok = (d64_music_sd_active() == 0);
+        g_d64_opts = saved_opts;
+        d64_music_apply_options();
+    }
+
     int ok = (pcm_l_peak > 0 && pcm_r_peak > 0 && pcm_stereo_diff && pcm_loop_ok && mute_ok &&
-              ima_l_peak > 0 && ima_r_peak > 0 && ima_stereo_diff && ima_loop_ok);
-    log_printf("selftest-sd-wav: %s (pcm_l=%d pcm_r=%d pcm_loop=%d ima_l=%d ima_r=%d ima_loop=%d mute=%d)\n",
+              ima_l_peak > 0 && ima_r_peak > 0 && ima_stereo_diff && ima_loop_ok && midi_override_ok);
+    log_printf("selftest-sd-wav: %s (pcm_l=%d pcm_r=%d pcm_loop=%d ima_l=%d ima_r=%d ima_loop=%d mute=%d midi_ovr=%d)\n",
                ok ? "PASS" : "FAIL", pcm_l_peak, pcm_r_peak, pcm_loop_ok,
-               ima_l_peak, ima_r_peak, ima_loop_ok, mute_ok);
+               ima_l_peak, ima_r_peak, ima_loop_ok, mute_ok, midi_override_ok);
     return ok;
 }
 
@@ -1721,6 +1781,7 @@ static int verify_d2_gameplay(const d64_level_view_t *lvl)
 {
     int phoenix_ok = 0, helix_ok = 0, flash_ok = 0, ab_ok = 0;
     int guide_ok = 0, thief_ok = 0, ff_ok = 0;
+    int spread_w12_ok = 0, fus_cap_ok = 0, esmart_w29_ok = 0, splash_los_ok = 0, quad_075_ok = 0;
     d64_pad_t idle, z_pad, r_pad, a_pad, al_pad;
     uint32_t t;
     unsigned i;
@@ -2061,9 +2122,223 @@ static int verify_d2_gameplay(const d64_level_view_t *lvl)
                 !d64_door_blocks(mut, ff_idx);
     }
 
-    int ok = phoenix_ok && helix_ok && flash_ok && ab_ok && guide_ok && thief_ok && ff_ok;
-    log_printf("selftest-d2: %s (phoenix=%d helix=%d flash=%d ab=%d guide=%d thief=%d ff=%d)\n",
-               ok ? "PASS" : "FAIL", phoenix_ok, helix_ok, flash_ok, ab_ok, guide_ok, thief_ok, ff_ok);
+    /* 8. D2 Spreadfire reads DWPN[12] (wp_id=12, dmg=9) instead of D1 W20. */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->primary_mask |= (uint16_t)(1u << D64_WP_SPREADFIRE);
+    pl->weapon = D64_WP_SPREADFIRE;
+    pl->fire_cd = 0u;
+    pl->energy = 200;
+    d64_game_tick(lvl, &z_pad, NULL);
+    for (i = 0u; i < D64_MAX_SHOTS; ++i) {
+        if (mut->shots[i].active && mut->shots[i].kind == D64_SHOT_SPREAD) {
+            if (mut->shots[i].wp_id == 12u && mut->shots[i].damage == 9)
+                spread_w12_ok = 1;
+            break;
+        }
+    }
+
+    /* 9. Fusion 2.0x charge cap at 2.0s (chg=60 -> 60 dmg on D2 base 30). */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->primary_mask |= (uint16_t)(1u << D64_WP_FUSION);
+    pl->weapon = D64_WP_FUSION;
+    pl->fire_cd = 0u;
+    pl->fusion_charge = 0u;
+    for (t = 0u; t < 60u; ++t) {
+        pl->energy = 200;
+        d64_game_tick(lvl, &z_pad, NULL);
+    }
+    d64_game_tick(lvl, &idle, NULL);
+    for (i = 0u; i < D64_MAX_SHOTS; ++i) {
+        if (mut->shots[i].active && mut->shots[i].kind == D64_SHOT_FUSION) {
+            if (mut->shots[i].damage == 60)
+                fus_cap_ok = 1;
+            break;
+        }
+    }
+
+    /* 10. Enemy Smart Missile spawns W29 children (not player W19 dmg=35). */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->weapon = D64_WP_LASER;
+    pl->fusion_charge = 0u;
+    pl->vel = (d64_vec3){ 0, 0, 0 };
+    pl->invuln_ticks = 2400u;
+    {
+        const d64_weapon_bank_t *wb = d64_res_weapons();
+        int16_t exp_w29 = (wb && wb->loaded && wb->hdr && 29u < wb->hdr->count && wb->defs[29].damage[1] > 0u)
+                              ? (int16_t)wb->defs[29].damage[1] : 6;
+        d64_shot_t *es = &mut->shots[0];
+        memset(es, 0, sizeof(*es));
+        es->active = 1u;
+        es->owner  = 0xffu; /* SHOT_OWNER_ROBOT */
+        es->kind   = D64_SHOT_SMART;
+        es->wp_id  = 17u;
+        es->seg    = pl->seg;
+        es->pos    = pl->pos;
+        es->vel    = (d64_vec3){ 0, 0, D64_I2F(1) };
+        es->ttl    = 30u;
+        es->damage = 20;
+        es->splash = 20u;
+        es->src_rob_type = 0xffu;
+        d64_game_tick(lvl, &idle, NULL);
+        for (i = 0u; i < D64_MAX_SHOTS; ++i) {
+            if (mut->shots[i].active && mut->shots[i].kind == D64_SHOT_SMART_PLASMA &&
+                mut->shots[i].owner == 0xffu) {
+                if (mut->shots[i].wp_id == 29u && mut->shots[i].damage == exp_w29)
+                    esmart_w29_ok = 1;
+                break;
+            }
+        }
+    }
+
+    /* 11. Authentic linear-falloff LOS splash: closer robot > farther robot, wall/door blocks splash. */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    for (uint16_t r = 0u; r < mut->nrobots; ++r)
+        mut->robots[r].active = 0u;
+    if (mut->nrobots < 3u)
+        mut->nrobots = 3u;
+    {
+        int falloff_ok = 0, los_block_ok = 0;
+        const d64_seg_t *sp = &lvl->segs[lvl->hdr->spawn_seg];
+        d64_vec3 cpos = {
+            D64_I2F(sp->sphere_center[0]),
+            D64_I2F(sp->sphere_center[1]),
+            D64_I2F(sp->sphere_center[2])
+        };
+        d64_vec3 sp_f = { lvl->hdr->spawn_orient[6], lvl->hdr->spawn_orient[7], lvl->hdr->spawn_orient[8] };
+        d64_vec3 p_near = { cpos.x + d64_fix_mul(sp_f.x, D64_I2F(3)),
+                            cpos.y + d64_fix_mul(sp_f.y, D64_I2F(3)),
+                            cpos.z + d64_fix_mul(sp_f.z, D64_I2F(3)) };
+        d64_vec3 p_far  = { cpos.x - d64_fix_mul(sp_f.x, D64_I2F(10)),
+                            cpos.y - d64_fix_mul(sp_f.y, D64_I2F(10)),
+                            cpos.z - d64_fix_mul(sp_f.z, D64_I2F(10)) };
+        if (!d64_los_clear(lvl, mut, lvl->hdr->spawn_seg, cpos, lvl->hdr->spawn_seg, p_far)) {
+            p_far = (d64_vec3){ cpos.x - d64_fix_mul(sp_f.x, D64_I2F(6)),
+                                cpos.y - d64_fix_mul(sp_f.y, D64_I2F(6)),
+                                cpos.z - d64_fix_mul(sp_f.z, D64_I2F(6)) };
+        }
+        pl->seg = lvl->hdr->spawn_seg;
+        pl->pos = cpos;
+        pl->vel = (d64_vec3){ 0, 0, 0 };
+
+        d64_robot_t *rn = &mut->robots[0];
+        d64_robot_t *rf = &mut->robots[1];
+        memset(rn, 0, sizeof(*rn));
+        memset(rf, 0, sizeof(*rf));
+        rn->active = 1u; rn->ent_type = D64_ENT_ROBOT; rn->seg = pl->seg;
+        rn->hp = 500; rn->max_hp = 500; rn->radius = 4u; rn->fire_cd = 200u; rn->pos = p_near; rn->fwd = sp_f;
+        rf->active = 1u; rf->ent_type = D64_ENT_ROBOT; rf->seg = pl->seg;
+        rf->hp = 500; rf->max_hp = 500; rf->radius = 4u; rf->fire_cd = 200u; rf->pos = p_far; rf->fwd = sp_f;
+
+        /* Trigger pure splash at cpos by detonating an armed Prox Bomb with a co-located shot. */
+        d64_shot_t *bm = &mut->shots[0];
+        d64_shot_t *trig = &mut->shots[1];
+        memset(bm, 0, sizeof(*bm));
+        memset(trig, 0, sizeof(*trig));
+        bm->active = 1u; bm->owner = 0u; bm->kind = D64_SHOT_PROX; bm->wp_id = 16u;
+        bm->seg = pl->seg; bm->pos = cpos; bm->ttl = 300u; bm->damage = 40; bm->splash = 40u;
+        bm->arm_ticks = 20u; bm->src_rob_type = 0xffu;
+        trig->active = 1u; trig->owner = 0u; trig->kind = D64_SHOT_LASER; trig->wp_id = 0u;
+        trig->seg = pl->seg; trig->pos = cpos; trig->vel = (d64_vec3){ 0, 0, D64_FIX_ONE };
+        trig->ttl = 10u; trig->damage = 1; trig->src_rob_type = 0xffu;
+
+        d64_game_tick(lvl, &idle, NULL);
+        {
+            int dmg_n = 500 - rn->hp;
+            int dmg_f = 500 - rf->hp;
+            falloff_ok = (!bm->active && dmg_n > 0 && dmg_f > 0 && dmg_n > dmg_f);
+        }
+        rn->active = 0u;
+        rf->active = 0u;
+
+        /* Verify closed door blocks splash LOS to robot on opposite side within radius. */
+        los_block_ok = 1;
+        for (uint16_t di = 0u; di < mut->ndoors; ++di) {
+            d64_door_t *dr = &mut->doors[di];
+            if (dr->wall_type == D64_WALL_DOOR &&
+                dr->seg0 < lvl->hdr->nsegs && dr->seg1 < lvl->hdr->nsegs && dr->seg0 != dr->seg1) {
+                d64_vec3 s0p = { D64_I2F(lvl->segs[dr->seg0].sphere_center[0]),
+                                 D64_I2F(lvl->segs[dr->seg0].sphere_center[1]),
+                                 D64_I2F(lvl->segs[dr->seg0].sphere_center[2]) };
+                d64_vec3 s1p = { D64_I2F(lvl->segs[dr->seg1].sphere_center[0]),
+                                 D64_I2F(lvl->segs[dr->seg1].sphere_center[1]),
+                                 D64_I2F(lvl->segs[dr->seg1].sphere_center[2]) };
+                d64_vec3 dcp = { D64_I2F(dr->center[0]), D64_I2F(dr->center[1]), D64_I2F(dr->center[2]) };
+                d64_vec3 a_pos = { (s0p.x + dcp.x) / 2, (s0p.y + dcp.y) / 2, (s0p.z + dcp.z) / 2 };
+                d64_vec3 b_pos = { (s1p.x + dcp.x) / 2, (s1p.y + dcp.y) / 2, (s1p.z + dcp.z) / 2 };
+                dr->state = 0u;
+                dr->open_frac = 0u;
+                memset(mut->shots, 0, sizeof(mut->shots));
+
+                d64_robot_t *rb_blk = &mut->robots[2];
+                memset(rb_blk, 0, sizeof(*rb_blk));
+                rb_blk->active = 1u; rb_blk->ent_type = D64_ENT_ROBOT; rb_blk->seg = dr->seg1;
+                rb_blk->hp = 500; rb_blk->max_hp = 500; rb_blk->radius = 4u;
+                rb_blk->fire_cd = 200u; rb_blk->pos = b_pos; rb_blk->fwd = sp_f;
+
+                d64_shot_t *bm2 = &mut->shots[0];
+                d64_shot_t *tr2 = &mut->shots[1];
+                memset(bm2, 0, sizeof(*bm2));
+                memset(tr2, 0, sizeof(*tr2));
+                bm2->active = 1u; bm2->owner = 0u; bm2->kind = D64_SHOT_PROX; bm2->wp_id = 16u;
+                bm2->seg = dr->seg0; bm2->pos = a_pos; bm2->ttl = 300u; bm2->damage = 60; bm2->splash = 80u;
+                bm2->arm_ticks = 20u; bm2->src_rob_type = 0xffu;
+                tr2->active = 1u; tr2->owner = 0u; tr2->kind = D64_SHOT_LASER; tr2->wp_id = 0u;
+                tr2->seg = dr->seg0; tr2->pos = a_pos; tr2->vel = (d64_vec3){ 0, 0, D64_FIX_ONE };
+                tr2->ttl = 10u; tr2->damage = 1; tr2->src_rob_type = 0xffu;
+
+                d64_game_tick(lvl, &idle, NULL);
+                los_block_ok = (!bm2->active && rb_blk->hp == 500);
+                rb_blk->active = 0u;
+                break;
+            }
+        }
+        splash_los_ok = falloff_ok && los_block_ok;
+    }
+
+    /* 12. D2 Quad Laser 0.75x damage scaling per bolt. */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->seg = lvl->hdr->spawn_seg;
+    pl->pos = (d64_vec3){ lvl->hdr->spawn_pos[0], lvl->hdr->spawn_pos[1], lvl->hdr->spawn_pos[2] };
+    pl->orient.r = (d64_vec3){ lvl->hdr->spawn_orient[0], lvl->hdr->spawn_orient[1], lvl->hdr->spawn_orient[2] };
+    pl->orient.u = (d64_vec3){ lvl->hdr->spawn_orient[3], lvl->hdr->spawn_orient[4], lvl->hdr->spawn_orient[5] };
+    pl->orient.f = (d64_vec3){ lvl->hdr->spawn_orient[6], lvl->hdr->spawn_orient[7], lvl->hdr->spawn_orient[8] };
+    d64_mat3_orthonormalize(&pl->orient);
+    pl->vel = (d64_vec3){ 0, 0, 0 };
+    pl->weapon = D64_WP_LASER;
+    pl->laser_level = 4u;
+    pl->quad_lasers = 0u;
+    pl->fire_cd = 0u;
+    pl->energy = 200;
+    {
+        int16_t dmg_twin = 0, dmg_quad = 0;
+        unsigned quad_cnt = 0u;
+        d64_game_tick(lvl, &z_pad, NULL);
+        for (i = 0u; i < D64_MAX_SHOTS; ++i) {
+            if (mut->shots[i].active && mut->shots[i].kind == D64_SHOT_LASER) {
+                dmg_twin = mut->shots[i].damage;
+                break;
+            }
+        }
+        memset(mut->shots, 0, sizeof(mut->shots));
+        pl->quad_lasers = 1u;
+        pl->fire_cd = 0u;
+        pl->energy = 200;
+        d64_game_tick(lvl, &z_pad, NULL);
+        for (i = 0u; i < D64_MAX_SHOTS; ++i) {
+            if (mut->shots[i].active && mut->shots[i].kind == D64_SHOT_LASER) {
+                dmg_quad = mut->shots[i].damage;
+                quad_cnt++;
+            }
+        }
+        quad_075_ok = (dmg_twin > 0 && quad_cnt == 4u &&
+                       dmg_quad == (int16_t)((dmg_twin * 3 + 2) / 4));
+    }
+
+    int ok = phoenix_ok && helix_ok && flash_ok && ab_ok && guide_ok && thief_ok && ff_ok &&
+             spread_w12_ok && fus_cap_ok && esmart_w29_ok && splash_los_ok && quad_075_ok;
+    log_printf("selftest-d2: %s (phoenix=%d helix=%d flash=%d ab=%d guide=%d thief=%d ff=%d w12=%d fus2x=%d w29=%d los=%d q75=%d)\n",
+               ok ? "PASS" : "FAIL", phoenix_ok, helix_ok, flash_ok, ab_ok, guide_ok, thief_ok, ff_ok,
+               spread_w12_ok, fus_cap_ok, esmart_w29_ok, splash_los_ok, quad_075_ok);
     return ok;
 }
 
@@ -2614,6 +2889,33 @@ void d64_app_run(int selftest)
                     if (p1_pressed & D64_BTN_D_UP)   pause_cursor = (uint8_t)((pause_cursor + nitems - 1u) % nitems);
                     if (p1_pressed & D64_BTN_D_DOWN) pause_cursor = (uint8_t)((pause_cursor + 1u) % nitems);
                     if (p1_pressed & D64_BTN_B)      paused = 0;
+                    if (p1_pressed & (D64_BTN_D_LEFT | D64_BTN_D_RIGHT)) {
+                        int dir = (p1_pressed & D64_BTN_D_LEFT) ? -1 : 1;
+                        if (pause_cursor == 5u) {
+                            int st = !g_d64_opts.music_on
+                                         ? 2
+                                         : ((g_d64_opts.music_source == D64_MUSIC_SRC_MIDI) ? 1 : 0);
+                            int ns = (st + dir + 3) % 3;
+                            if (ns == 0) {
+                                g_d64_opts.music_on     = 1u;
+                                g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+                            } else if (ns == 1) {
+                                g_d64_opts.music_on     = 1u;
+                                g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
+                            } else {
+                                g_d64_opts.music_on     = 0u;
+                                g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+                            }
+                            d64_music_apply_options();
+                            d64_save_sync_options((uint8_t)sys_display_mode());
+                        } else if (pause_cursor == 6u) {
+                            g_d64_opts.sfx_on ^= 1u;
+                            d64_save_sync_options((uint8_t)sys_display_mode());
+                        } else if (pause_cursor == 7u) {
+                            g_d64_opts.invert_pitch ^= 1u;
+                            d64_save_sync_options((uint8_t)sys_display_mode());
+                        }
+                    }
                     if (p1_pressed & D64_BTN_A) {
                         const d64_game_state_t *cgs = d64_game_state();
                         if (pause_cursor == 0u) {
@@ -2642,8 +2944,21 @@ void d64_app_run(int selftest)
                             pause_sub = 0u;
                             automap_open = 0;
                         } else if (pause_cursor == 5u) {
-                            g_d64_opts.music_on ^= 1u;
-                            d64_music_volume(g_d64_opts.music_on ? 200u : 0u);
+                            int st = !g_d64_opts.music_on
+                                         ? 2
+                                         : ((g_d64_opts.music_source == D64_MUSIC_SRC_MIDI) ? 1 : 0);
+                            int ns = (st + 1) % 3;
+                            if (ns == 0) {
+                                g_d64_opts.music_on     = 1u;
+                                g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+                            } else if (ns == 1) {
+                                g_d64_opts.music_on     = 1u;
+                                g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
+                            } else {
+                                g_d64_opts.music_on     = 0u;
+                                g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+                            }
+                            d64_music_apply_options();
                             d64_save_sync_options((uint8_t)sys_display_mode());
                         } else if (pause_cursor == 6u) {
                             g_d64_opts.sfx_on ^= 1u;

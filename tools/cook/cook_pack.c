@@ -3586,7 +3586,7 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
                 if (src->energy_drain) rd[r].d2_flags |= D64_ROB_D2_EDRAIN;
             }
             rd[r].energy_blobs   = is_d2 ? src->energy_blobs : 0u;
-            rd[r].pad0           = 0u;
+            rd[r].badass         = is_d2 ? src->badass : 0u;
             for (int d = 0; d < 5; ++d) {
                 int32_t fov = src->fov[d] >> 2;
                 if (fov < -16384) fov = -16384;
@@ -3657,7 +3657,7 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
             rd[r].weapon_type2  = 0xffu;
             rd[r].d2_flags      = 0u;
             rd[r].energy_blobs  = 0u;
-            rd[r].pad0          = 0u;
+            rd[r].badass        = 0u;
         }
     }
 
@@ -3715,7 +3715,7 @@ static void cook_weapons(const d64_pig_tables_t *tbl)
             wd[w].fire_wait_ticks = be16((uint16_t)fw);
             wd[w].lifetime_ticks  = be16((uint16_t)lt);
             for (int d = 0; d < 5; ++d) {
-                int32_t dm = src->strength[d] >> 16;
+                int32_t dm = (src->strength[d] > 0) ? ((src->strength[d] + 32768) >> 16) : 0;
                 if (dm < 0) dm = 0;
                 if (dm > 65535) dm = 65535;
                 int32_t sp = src->speed[d] >> 16;

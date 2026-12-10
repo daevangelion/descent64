@@ -1366,6 +1366,7 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
         r->contains_type  = (int8_t)p[122u];
         r->kamikaze       = p[123u];
         r->score_value    = (int32_t)rd_s16_le(p + 124u);
+        r->badass         = p[126u];
         r->energy_drain   = p[127u];
         r->lighting       = rd_s32_le(p + 128u);
         r->strength       = rd_s32_le(p + 132u);

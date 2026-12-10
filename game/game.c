@@ -843,6 +843,7 @@ static d64_shot_t *spawn_shot_ex(uint8_t owner, uint8_t kind, uint8_t wp_id, d64
             sh->last_hit_r   = 0xffu;
             sh->bounces_left = 0u;
             sh->is_matter    = 0u;
+            sh->src_rob_type = 0xffu;
             sh->seg          = seg;
             sh->pos        = pos;
             sh->vel.x      = d64_fix_mul(dir.x, speed) / (int32_t)D64_TICK_HZ;
@@ -1203,6 +1204,7 @@ static void init_robot_from_def(d64_robot_t *r, uint8_t ent_type, uint8_t type_i
             r->d2_flags       = def->d2_flags;
             r->boss_flag      = def->boss_flag;
             r->energy_blobs   = def->energy_blobs;
+            r->badass         = def->badass;
             r->is_boss        = (((ent_flags & D64_ENT_FLAG_BOSS) || def->boss_flag != 0u) &&
                                  !(def->d2_flags & D64_ROB_D2_COMPANION)) ? 1u : 0u;
             if (def->boss_flag >= 21u && def->boss_flag <= 26u) {
@@ -2236,7 +2238,9 @@ static void fire_fusion_release(const d64_level_view_t *lvl, d64_ship_t *sh, uns
     uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
     uint32_t chg = sh->fusion_charge > 60u ? 60u : (uint32_t)sh->fusion_charge;
     int32_t base_dmg = (wd && wd->damage[diff] > 0u) ? (int32_t)wd->damage[diff] : 60;
-    int16_t dmg = (int16_t)((base_dmg * (int32_t)(60u + chg * 2u)) / 60);
+    int16_t dmg = (int16_t)((base_dmg * (int32_t)(60u + chg)) / 60);
+    if (gs->player_count > 1u && gs->match.mode != D64_MODE_COOP)
+        dmg = (int16_t)(dmg / 2);
     int16_t ecost = (int16_t)(2u + chg / 15u);
     int32_t spd_u = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 150;
     uint16_t ttl = (wd && wd->lifetime_ticks > 0u && wd->lifetime_ticks <= 180u) ? wd->lifetime_ticks : 90u;
@@ -2316,12 +2320,18 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
             sh->weapon = D64_WP_LASER;
         wpn_sfx = D64_SFX_VULCAN;
     } else if (sh->weapon == D64_WP_GAUSS && sh->vulcan_ammo > 0u) {
+        const d64_wpn_def_t *wd = wpn_def(wb, 32u);
+        int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 25;
+        int32_t spd_u = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 700;
+        uint16_t cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 5u;
+        uint16_t ttl = (wd && wd->lifetime_ticks > 0u && wd->lifetime_ticks <= 180u) ? wd->lifetime_ticks : 45u;
+        uint8_t spl = (wd && wd->splash_radius > 0u) ? wd->splash_radius : 10u;
         d64_shot_t *gs_shot;
         sh->vulcan_ammo = (sh->vulcan_ammo >= 2u) ? (uint16_t)(sh->vulcan_ammo - 2u) : 0u;
         gs_shot = spawn_shot_ex((uint8_t)p, D64_SHOT_GAUSS, 32u, fwd_off, sh->orient.f, sh->seg,
-                                25, D64_I2F(700), 45u, 10u, 0u);
+                                dmg, D64_I2F(spd_u), ttl, spl, 0u);
         if (gs_shot) gs_shot->is_matter = 1u;
-        sh->fire_cd = 5u;
+        sh->fire_cd = cd;
         if (sh->vulcan_ammo == 0u)
             sh->weapon = D64_WP_LASER;
         wpn_sfx = D64_SFX_VULCAN;
@@ -2329,6 +2339,11 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
         /* 5-bolt fan (-20, -10, 0, +10, +20 deg) rotating 36 deg per shot, 0.75 energy. */
         static const d64_fix k_h_cos[5] = { 61584, 64540, 65536, 64540, 61584 };
         static const d64_fix k_h_sin[5] = { -22415, -11380, 0, 11380, 22415 };
+        const d64_wpn_def_t *wd = wpn_def(wb, 33u);
+        int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 11;
+        int32_t spd_u = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 130;
+        uint16_t cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 5u;
+        uint16_t ttl = (wd && wd->lifetime_ticks > 0u && wd->lifetime_ticks <= 180u) ? wd->lifetime_ticks : 75u;
         int32_t pang = (int32_t)sh->helix_phase * 6554;
         d64_fix cp = d64_cos(pang), sp = d64_sin(pang);
         d64_vec3 axis = {
@@ -2350,22 +2365,30 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
                 d64_fix_mul(sh->orient.f.z, k_h_cos[s]) + d64_fix_mul(axis.z, k_h_sin[s])
             });
             (void)spawn_shot_ex((uint8_t)p, D64_SHOT_HELIX, 33u, fwd_off, d, sh->seg,
-                                11, D64_I2F(130), 75u, 0u, 0u);
+                                dmg, D64_I2F(spd_u), ttl, 0u, 0u);
         }
-        sh->fire_cd = 5u;
+        sh->fire_cd = cd;
         wpn_sfx = D64_SFX_SPREAD;
     } else if (sh->weapon == D64_WP_PHOENIX) {
+        const d64_wpn_def_t *wd = wpn_def(wb, 34u);
+        int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 12;
+        int32_t spd_u = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 140;
+        uint16_t cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 4u;
+        uint16_t ttl = (wd && wd->lifetime_ticks > 0u && wd->lifetime_ticks <= 180u) ? wd->lifetime_ticks : 120u;
         d64_shot_t *ph;
         if (sh->energy < 1)
             return;
         sh->energy--;
         ph = spawn_shot_ex((uint8_t)p, D64_SHOT_PHOENIX, 34u, fwd_off, sh->orient.f, sh->seg,
-                           12, D64_I2F(140), 120u, 0u, 0u);
+                           dmg, D64_I2F(spd_u), ttl, 0u, 0u);
         if (ph) ph->bounces_left = 2u;
-        sh->fire_cd = 4u;
+        sh->fire_cd = cd;
         wpn_sfx = D64_SFX_PLASMA;
     } else if (sh->weapon == D64_WP_OMEGA) {
         /* Hitscan lightning snapping to nearest visible hostile within 25 deg cone & 100 u. */
+        const d64_wpn_def_t *wd = wpn_def(wb, 35u);
+        int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 7;
+        uint16_t cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 3u;
         int best_r = -1;
         int64_t best_d2 = 100LL * 100LL;
         uint16_t ri;
@@ -2401,7 +2424,7 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
         if (best_r >= 0) {
             d64_robot_t *bot = &gs->robots[best_r];
             gs->omega_bolt_p1 = bot->pos;
-            damage_robot_ex(lvl, bot, (uint8_t)p, 7, 0);
+            damage_robot_ex(lvl, bot, (uint8_t)p, dmg, 0);
             spawn_fx_ex(bot->pos, bot->seg, 6u, 5u, D64_SPR_SPARK_3, D64_FX_TRANSLUCENT);
         } else {
             gs->omega_bolt_p1 = (d64_vec3){
@@ -2410,13 +2433,15 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
                 fwd_off.z + d64_fix_mul(sh->orient.f.z, D64_I2F(40))
             };
         }
-        sh->fire_cd = 3u;
+        sh->fire_cd = cd;
         wpn_sfx = D64_SFX_FUSION;
     } else if (sh->weapon == D64_WP_SPREADFIRE) {
+        int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
+        uint8_t sp_wp = is_d2 ? 12u : 20u;
         const d64_wpn_def_t *wd_cost = wpn_def(wb, 12u);
-        const d64_wpn_def_t *wd = wpn_def(wb, 20u);
-        int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 10;
-        int32_t spd_u = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 200;
+        const d64_wpn_def_t *wd = wpn_def(wb, sp_wp);
+        int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : (is_d2 ? 9 : 10);
+        int32_t spd_u = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : (is_d2 ? 130 : 200);
         uint16_t cd = (wd_cost && wd_cost->fire_wait_ticks > 0u) ? wd_cost->fire_wait_ticks : 6u;
         uint16_t ttl = (wd && wd->lifetime_ticks > 0u && wd->lifetime_ticks <= 180u) ? wd->lifetime_ticks : 60u;
         int16_t ecost = (int16_t)(1 + (sh->energy_half ? 1 : 0));
@@ -2435,7 +2460,7 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
                 sh->orient.f.z + (axis.z >> 4) * s
             };
             d = d64_vec3_norm(d);
-            (void)spawn_shot_ex((uint8_t)p, D64_SHOT_SPREAD, 20u, fwd_off, d, sh->seg, dmg, D64_I2F(spd_u), ttl, 0u, 0u);
+            (void)spawn_shot_ex((uint8_t)p, D64_SHOT_SPREAD, sp_wp, fwd_off, d, sh->seg, dmg, D64_I2F(spd_u), ttl, 0u, 0u);
         }
         sh->fire_cd = cd;
         wpn_sfx = D64_SFX_SPREAD;
@@ -2457,20 +2482,27 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
         wpn_sfx = D64_SFX_PLASMA;
     } else {
         /* Authentic Laser L1..L4 (wp[0..3]) + Super Laser L5..L6 (wp[30..31]). */
+        int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
         uint8_t is_super = (sh->laser_level >= 5u) ? 1u : 0u;
         uint8_t lvl_idx = (sh->laser_level >= 1u && sh->laser_level <= 4u)
                               ? (uint8_t)(sh->laser_level - 1u)
                               : (is_super ? (uint8_t)(30u + (sh->laser_level > 5u ? 1u : 0u)) : 0u);
-        const d64_wpn_def_t *wd = is_super ? NULL : wpn_def(wb, lvl_idx);
-        int16_t dmg = is_super
-                          ? (int16_t)(sh->laser_level >= 6u ? (12 + (sh->shots_fired & 1u)) : 12)
-                          : ((wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : (int16_t)(10 + lvl_idx));
-        int32_t spd_u = is_super ? 135 : ((wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : (120 + (int32_t)lvl_idx * 5));
-        uint16_t cd = is_super ? 8u : ((wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : (lvl_idx >= 2u ? 6u : 8u));
+        const d64_wpn_def_t *wd = wpn_def(wb, lvl_idx);
+        int16_t dmg = (wd && wd->damage[diff] > 0u)
+                          ? (int16_t)wd->damage[diff]
+                          : (is_super ? (int16_t)(sh->laser_level >= 6u ? 13 : 12) : (int16_t)(10 + lvl_idx));
+        int32_t spd_u = (wd && wd->speed[diff] > 0u)
+                            ? (int32_t)wd->speed[diff]
+                            : (is_super ? 135 : (120 + (int32_t)lvl_idx * 5));
+        uint16_t cd = (wd && wd->fire_wait_ticks > 0u)
+                          ? wd->fire_wait_ticks
+                          : (is_super ? 8u : (lvl_idx >= 2u ? 6u : 8u));
         uint16_t ttl = (wd && wd->lifetime_ticks > 0u && wd->lifetime_ticks <= 180u) ? wd->lifetime_ticks : 90u;
         d64_vec3 m_l, m_r;
         if (sh->energy <= 0)
             return;
+        if (sh->quad_lasers && is_d2)
+            dmg = (int16_t)((dmg * 3 + 2) / 4);
         if (is_super) {
             /* 0.75 energy per shot (3 energy per 4 shots). */
             if ((sh->energy_half & 3u) != 0u)
@@ -2581,40 +2613,64 @@ static void fire_secondary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned
             sh->sec_cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 15u;
             sec_sfx = D64_SFX_MISSILE_BIG;
         } else if (sw == D64_SEC_FLASH) {
+            const d64_wpn_def_t *wd = wpn_def(wb, 36u);
+            int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 9;
+            int32_t spd = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 110;
+            uint16_t ttl = (wd && wd->lifetime_ticks > 0u) ? wd->lifetime_ticks : 240u;
+            uint8_t spl = (wd && wd->splash_radius > 0u) ? wd->splash_radius : 80u;
             d64_fix pod_r = (sh->missile_toggle & 1u) ? WING_IN_R : -WING_IN_R;
             sh->missile_toggle ^= 1u;
             muzzle = ship_local_point(sh, pod_r, WING_IN_U - 32768, WING_IN_F);
-            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_FLASH, 36u, muzzle, aim_dir_converge(sh, muzzle), sh->seg, 9, D64_I2F(110), 240u, 80u, 0u);
-            sh->sec_cd = 18u;
+            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_FLASH, 36u, muzzle, aim_dir_converge(sh, muzzle), sh->seg, dmg, D64_I2F(spd), ttl, spl, 0u);
+            sh->sec_cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 18u;
             sec_sfx = D64_SFX_MISSILE;
         } else if (sw == D64_SEC_GUIDED) {
-            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_GUIDED, 37u, muzzle, sh->orient.f, sh->seg, 55, D64_I2F(60), 360u, 40u, 2u);
-            sh->sec_cd = 9u;
+            const d64_wpn_def_t *wd = wpn_def(wb, 37u);
+            int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 55;
+            int32_t spd = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 60;
+            uint16_t ttl = (wd && wd->lifetime_ticks > 0u) ? wd->lifetime_ticks : 360u;
+            uint8_t spl = (wd && wd->splash_radius > 0u) ? wd->splash_radius : 40u;
+            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_GUIDED, 37u, muzzle, sh->orient.f, sh->seg, dmg, D64_I2F(spd), ttl, spl, 2u);
+            sh->sec_cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 9u;
             sec_sfx = D64_SFX_MISSILE;
         } else if (sw == D64_SEC_SMART_MINE) {
-            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_SMART_MINE, 38u, sh->pos, sh->orient.f, sh->seg, 30, 0, 1050u, 24u, 0u);
+            const d64_wpn_def_t *wd = wpn_def(wb, 38u);
+            int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 30;
+            uint16_t ttl = (wd && wd->lifetime_ticks >= 600u) ? wd->lifetime_ticks : 1050u;
+            uint8_t spl = (wd && wd->splash_radius > 0u) ? wd->splash_radius : 24u;
+            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_SMART_MINE, 38u, sh->pos, sh->orient.f, sh->seg, dmg, 0, ttl, spl, 0u);
             if (ms) {
                 ms->arm_ticks = 30u; /* 1.0s arming delay */
                 ms->vel.x = (sh->vel.x / 2) / (int32_t)D64_TICK_HZ;
                 ms->vel.y = (sh->vel.y / 2) / (int32_t)D64_TICK_HZ;
                 ms->vel.z = (sh->vel.z / 2) / (int32_t)D64_TICK_HZ;
             }
-            sh->sec_cd = 6u;
+            sh->sec_cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 6u;
             sec_sfx = D64_SFX_PROX;
         } else if (sw == D64_SEC_MERCURY) {
+            const d64_wpn_def_t *wd = wpn_def(wb, 39u);
+            int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 50;
+            int32_t spd = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 400;
+            uint16_t ttl = (wd && wd->lifetime_ticks > 0u) ? wd->lifetime_ticks : 180u;
+            uint8_t spl = (wd && wd->splash_radius > 0u) ? wd->splash_radius : 30u;
             d64_fix pod_r = (sh->missile_toggle & 1u) ? WING_IN_R : -WING_IN_R;
             sh->missile_toggle ^= 1u;
             muzzle = ship_local_point(sh, pod_r, WING_IN_U - 32768, WING_IN_F);
-            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_MERCURY, 39u, muzzle, aim_dir_converge(sh, muzzle), sh->seg, 50, D64_I2F(400), 180u, 30u, 0u);
-            sh->sec_cd = 22u;
+            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_MERCURY, 39u, muzzle, aim_dir_converge(sh, muzzle), sh->seg, dmg, D64_I2F(spd), ttl, spl, 0u);
+            sh->sec_cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 22u;
             sec_sfx = D64_SFX_MISSILE;
         } else {
             /* Earthshaker Missile */
-            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_EARTHSHAKER, 40u, muzzle, sh->orient.f, sh->seg, 220, D64_I2F(120), 300u, 80u, 0u);
+            const d64_wpn_def_t *wd = wpn_def(wb, 40u);
+            int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 220;
+            int32_t spd = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 120;
+            uint16_t ttl = (wd && wd->lifetime_ticks > 0u) ? wd->lifetime_ticks : 300u;
+            uint8_t spl = (wd && wd->splash_radius > 0u) ? wd->splash_radius : 80u;
+            ms = spawn_shot_ex((uint8_t)p, D64_SHOT_EARTHSHAKER, 40u, muzzle, sh->orient.f, sh->seg, dmg, D64_I2F(spd), ttl, spl, 0u);
             sh->vel.x -= d64_fix_mul(sh->orient.f.x, MEGA_RECOIL_FIX);
             sh->vel.y -= d64_fix_mul(sh->orient.f.y, MEGA_RECOIL_FIX);
             sh->vel.z -= d64_fix_mul(sh->orient.f.z, MEGA_RECOIL_FIX);
-            sh->sec_cd = 45u;
+            sh->sec_cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 45u;
             sec_sfx = D64_SFX_MISSILE_BIG;
         }
         if (ms) ms->is_matter = 1u;
@@ -3198,6 +3254,8 @@ static void tick_player(const d64_level_view_t *lvl, unsigned p, const d64_input
 }
 
 static void boss_gate_helper(const d64_level_view_t *lvl, const d64_robot_t *boss);
+static void apply_splash_ex(const d64_level_view_t *lvl, uint8_t owner, uint8_t src_rob_type,
+                            d64_vec3 center, uint16_t seg, int32_t radius, int16_t max_dmg);
 
 static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
                             uint8_t attacker, int16_t dmg, int is_matter)
@@ -3308,6 +3366,11 @@ static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
         } else {
             gs->robots_destroyed++;
         }
+        if (bot->badass > 0u) {
+            int32_t brad = (int32_t)bot->badass * 2 + 10;
+            int16_t bdmg = (int16_t)((int32_t)bot->badass * 2);
+            apply_splash_ex(lvl, SHOT_OWNER_ROBOT, bot->type, dead_pos, dead_seg, brad, bdmg);
+        }
         return;
     }
 
@@ -3393,47 +3456,91 @@ static int check_break_panels(const d64_level_view_t *lvl, uint16_t seg,
     return broken;
 }
 
-static void apply_splash(const d64_level_view_t *lvl, uint8_t owner, d64_vec3 center,
-                         uint16_t seg, int32_t radius, int16_t max_dmg)
+static void apply_splash_ex(const d64_level_view_t *lvl, uint8_t owner, uint8_t src_rob_type,
+                            d64_vec3 center, uint16_t seg, int32_t radius, int16_t max_dmg)
 {
-    int32_t r2 = radius * radius;
+    int64_t r2;
     uint16_t i;
-    if (radius <= 0)
+    unsigned p;
+    int is_d2;
+    if (radius <= 0 || max_dmg <= 0)
         return;
+    r2 = (int64_t)radius * (int64_t)radius;
+    is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
     check_break_panels(lvl, seg, center, 20, owner);
     alert_robots_by_hops(lvl, seg, center, 3u, 90, 1u,
                          (owner < gs->player_count) ? gs->players[owner].seg : seg);
-    if (owner < gs->player_count) {
-        for (i = 0u; i < gs->nrobots; ++i) {
-            d64_robot_t *bot = &gs->robots[i];
-            int32_t dx, dy, dz, d2;
-            if (!bot->active || (bot->d2_flags & D64_ROB_D2_COMPANION)) continue;
-            dx = D64_F2I(center.x - bot->pos.x);
-            dy = D64_F2I(center.y - bot->pos.y);
-            dz = D64_F2I(center.z - bot->pos.z);
-            d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < r2) {
-                int16_t dmg = (int16_t)(max_dmg / 2 + 1);
-                damage_robot_ex(lvl, bot, owner, dmg, 1);
-            }
+
+    /* Apply linear-falloff LOS splash to all eligible robots (players hurt all; robots hurt other types). */
+    for (i = 0u; i < gs->nrobots; ++i) {
+        d64_robot_t *bot = &gs->robots[i];
+        int32_t dx, dy, dz, dist;
+        int64_t d2;
+        int32_t dval;
+        if (!bot->active || (bot->d2_flags & D64_ROB_D2_COMPANION))
+            continue;
+        if (owner == SHOT_OWNER_ROBOT && src_rob_type != 0xffu && bot->type == src_rob_type)
+            continue;
+        dx = D64_F2I(center.x - bot->pos.x);
+        dy = D64_F2I(center.y - bot->pos.y);
+        dz = D64_F2I(center.z - bot->pos.z);
+        d2 = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+        if (d2 >= r2)
+            continue;
+        dist = (int32_t)d64_isqrt64((uint64_t)d2);
+        if (dist >= radius)
+            continue;
+        if (!d64_los_clear(lvl, gs, seg, center, bot->seg, bot->pos))
+            continue;
+        dval = ((int32_t)max_dmg * (radius - dist)) / radius;
+        if (dval < 1)
+            dval = 1;
+        if (bot->boss_flag == 23u)
+            dval /= 4;
+        if (dval > 0)
+            damage_robot_ex(lvl, bot, owner, (int16_t)dval, 1);
+    }
+
+    /* Apply linear-falloff LOS splash to all eligible players (including player self-damage). */
+    for (p = 0u; p < gs->player_count; ++p) {
+        d64_ship_t *pl = &gs->players[p];
+        int32_t dx, dy, dz, dist;
+        int64_t d2;
+        int32_t dval;
+        if (!pl->alive)
+            continue;
+        if (owner < gs->player_count && p != owner) {
+            if (gs->match.mode == D64_MODE_COOP && !(gs->match.flags & D64_MATCH_FRIENDLY_FIRE))
+                continue;
+            if (gs->match.mode == D64_MODE_TEAM_ANARCHY &&
+                pl->team == gs->players[owner].team)
+                continue;
         }
-    } else {
-        unsigned p;
-        for (p = 0u; p < gs->player_count; ++p) {
-            d64_ship_t *pl = &gs->players[p];
-            int32_t dx, dy, dz, d2;
-            if (!pl->alive) continue;
-            dx = D64_F2I(pl->pos.x - center.x);
-            dy = D64_F2I(pl->pos.y - center.y);
-            dz = D64_F2I(pl->pos.z - center.z);
-            d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < r2) {
-                d64_vec3 dir = d64_vec3_norm((d64_vec3){
-                    pl->pos.x - center.x, pl->pos.y - center.y, pl->pos.z - center.z
-                });
-                int16_t dmg = (int16_t)(max_dmg / 2 + 1);
-                damage_player_impulse(p, SHOT_OWNER_ROBOT, dmg, dir, 1);
-            }
+        if (owner == p && pl->invuln_ticks > 0u)
+            continue;
+        dx = D64_F2I(pl->pos.x - center.x);
+        dy = D64_F2I(pl->pos.y - center.y);
+        dz = D64_F2I(pl->pos.z - center.z);
+        d2 = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+        if (d2 >= r2)
+            continue;
+        dist = (int32_t)d64_isqrt64((uint64_t)d2);
+        if (dist >= radius)
+            continue;
+        if (!d64_los_clear(lvl, gs, seg, center, pl->seg, pl->pos))
+            continue;
+        dval = ((int32_t)max_dmg * (radius - dist)) / radius;
+        if (dval < 1)
+            dval = 1;
+        if (owner == p && is_d2 && gs->difficulty == 0u)
+            dval /= 4;
+        if (dval <= 0)
+            continue;
+        {
+            d64_vec3 dir = d64_vec3_norm((d64_vec3){
+                pl->pos.x - center.x, pl->pos.y - center.y, pl->pos.z - center.z
+            });
+            damage_player_impulse(p, owner, (int16_t)dval, dir, 1);
         }
     }
 }
@@ -3707,7 +3814,9 @@ static void collide_ships_and_robots(const d64_level_view_t *lvl)
                     /* Companion never harms player on bump */
                 } else if (r->attack_type == 1u && r->ent_type != D64_ENT_REACTOR && r->blind_ticks == 0u) {
                     if (r->fire_cd == 0u) {
-                        int16_t claw_dmg = (int16_t)(10 + gs->difficulty * 2);
+                        static const int16_t k_claw_dmg[5] = { 5, 9, 12, 15, 18 };
+                        uint8_t cdiff = gs->difficulty > 4u ? 4u : gs->difficulty;
+                        int16_t claw_dmg = k_claw_dmg[cdiff];
                         damage_player_impulse(p, SHOT_OWNER_ROBOT, claw_dmg, n, 1);
                         if (r->d2_flags & D64_ROB_D2_EDRAIN)
                             sh->energy = (sh->energy > 12) ? (int16_t)(sh->energy - 12) : 0;
@@ -3746,7 +3855,10 @@ static uint8_t robot_shot_kind(uint8_t wp_id, uint8_t homing, uint8_t splash)
     if (wp_id == 15u || wp_id == 21u) return D64_SHOT_HOMING;
     if (wp_id == 17u) return D64_SHOT_SMART;
     if (wp_id == 18u || wp_id == 28u) return D64_SHOT_MEGA;
-    if (wp_id == 19u || wp_id == 29u) return D64_SHOT_SMART_PLASMA;
+    if (wp_id == 19u || wp_id == 29u || wp_id == 47u || wp_id == 49u) return D64_SHOT_SMART_PLASMA;
+    if (wp_id == 53u) return D64_SHOT_SMART_MINE;
+    if (wp_id == 58u) return D64_SHOT_EARTHSHAKER;
+    if (wp_id == 54u || wp_id == 59u) return D64_SHOT_SHAKER_SUB;
     if (wp_id == 8u  || wp_id == 22u) return D64_SHOT_CONCUSSION;
     if (wp_id == 4u  || wp_id == 5u  || wp_id == 6u || wp_id == 27u)
         return D64_SHOT_ROBOT;
@@ -3764,6 +3876,9 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
     if (def && def->weapon_type2 != 0xffu) {
         wp_id = (r->weapon_toggle & 1u) ? def->weapon_type2 : def->weapon_type;
         r->weapon_toggle ^= 1u;
+    } else if (def && (uint32_t)def->weapon_type < wpn_cnt &&
+               !(r->is_boss && def->weapon_type == 0u)) {
+        wp_id = def->weapon_type;
     } else if (r->is_boss && r->boss_flag < 21u) {
         wp_id = 17u;
     } else {
@@ -3775,12 +3890,13 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
                       ? (int16_t)wdef->damage[diff]
                       : (int16_t)(r->is_boss ? 22 : (7 + diff));
     int32_t spd_u = (wdef && wdef->speed[diff] > 0u) ? (int32_t)wdef->speed[diff] : 110;
-    uint8_t homing = ((wdef && wdef->homing) || (r->is_boss && wp_id == 17u)) ? 1u : 0u;
+    uint8_t homing = ((wdef && wdef->homing) || (r->is_boss && (wp_id == 17u || wp_id == 28u))) ? 1u : 0u;
     uint8_t splash = wdef ? wdef->splash_radius : 0u;
     uint16_t ttl = (wdef && wdef->lifetime_ticks > 0u) ? wdef->lifetime_ticks : 65u;
     uint8_t kind = robot_shot_kind(wp_id, homing, splash);
     d64_vec3 muzzle = r->pos;
     d64_vec3 aim;
+    d64_shot_t *rs;
 
     if (spd_u < 40)  spd_u = 40;
     if (spd_u > 320) spd_u = 320;
@@ -3817,12 +3933,15 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
     if (aim.x == 0 && aim.y == 0 && aim.z == 0)
         aim = dir_fallback;
 
-    spawn_shot_ex(SHOT_OWNER_ROBOT, kind, wp_id, muzzle, aim, r->seg, dmg, D64_I2F(spd_u), ttl, splash, homing);
+    rs = spawn_shot_ex(SHOT_OWNER_ROBOT, kind, wp_id, muzzle, aim, r->seg, dmg, D64_I2F(spd_u), ttl, splash, homing);
+    if (rs)
+        rs->src_rob_type = r->type;
     spawn_fx_ex(muzzle, r->seg, 4u, 3u, D64_SPR_MUZZLE, D64_FX_TRANSLUCENT);
     if (r->flash_ticks < 18u)
         r->flash_ticks = 18u;
     if (kind == D64_SHOT_CONCUSSION || kind == D64_SHOT_HOMING ||
-        kind == D64_SHOT_SMART || kind == D64_SHOT_MEGA) {
+        kind == D64_SHOT_SMART || kind == D64_SHOT_MEGA ||
+        kind == D64_SHOT_EARTHSHAKER || kind == D64_SHOT_SMART_MINE) {
         emit_sfx(D64_SFX_MISSILE, SHOT_OWNER_ROBOT, muzzle);
     } else {
         emit_sfx(D64_SFX_ROBOT_LASER, SHOT_OWNER_ROBOT, muzzle);
@@ -3917,6 +4036,7 @@ static void detonate_shot(const d64_level_view_t *lvl, d64_shot_t *sh, d64_vec3 
     uint8_t kind   = sh->kind;
     uint8_t wp_id  = sh->wp_id;
     uint8_t splash = sh->splash;
+    uint8_t src_rt = sh->src_rob_type;
     uint16_t seg   = sh->seg;
     int16_t dmg    = sh->damage;
     d64_vec3 vel   = sh->vel;
@@ -3928,7 +4048,7 @@ static void detonate_shot(const d64_level_view_t *lvl, d64_shot_t *sh, d64_vec3 
     if ((kind == D64_SHOT_MEGA || kind == D64_SHOT_EARTHSHAKER) && gs->shake_ticks < 20u)
         gs->shake_ticks = 20u;
     if (splash > 0u) {
-        apply_splash(lvl, owner, det_pos, seg, splash, dmg);
+        apply_splash_ex(lvl, owner, src_rt, det_pos, seg, splash, dmg);
         emit_sfx(D64_SFX_EXPLODE, owner, det_pos);
     }
     if (kind == D64_SHOT_FLASH) {
@@ -3949,26 +4069,66 @@ static void detonate_shot(const d64_level_view_t *lvl, d64_shot_t *sh, d64_vec3 
         }
     }
     if (kind == D64_SHOT_SMART || kind == D64_SHOT_SMART_MINE || kind == D64_SHOT_EARTHSHAKER) {
+        static const int16_t k_w29_dmg[5] = { 11, 12, 13, 14, 15 };
+        static const int16_t k_w49_dmg[5] = { 12, 13, 14, 15, 16 };
+        static const int16_t k_w59_dmg[5] = { 9, 15, 20, 27, 30 };
         const d64_weapon_bank_t *wb = d64_res_weapons();
-        const d64_wpn_def_t *wd19 = wpn_def(wb, 19u);
+        const d64_wpn_def_t *cwd = NULL;
         uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
-        int nsub = (kind == D64_SHOT_SMART_MINE) ? 3 : 6;
+        int nsub = 6;
         uint8_t child_kind = (kind == D64_SHOT_EARTHSHAKER) ? (uint8_t)D64_SHOT_SHAKER_SUB : (uint8_t)D64_SHOT_SMART_PLASMA;
-        uint8_t child_wp = (owner == SHOT_OWNER_ROBOT) ? 29u : 19u;
-        int16_t cdmg = (kind == D64_SHOT_SMART_MINE)
-                           ? 12
-                           : ((kind == D64_SHOT_EARTHSHAKER)
-                                  ? 40
-                                  : ((wd19 && wd19->damage[diff] >= 20u) ? (int16_t)wd19->damage[diff] : 35));
-        int32_t cspd = (kind == D64_SHOT_SMART_MINE)
-                           ? 110
-                           : ((kind == D64_SHOT_EARTHSHAKER)
-                                  ? 90
-                                  : ((wd19 && wd19->speed[diff] > 0u && wd19->speed[diff] <= 110u) ? (int32_t)wd19->speed[diff] : 90));
-        uint8_t cspl = (kind == D64_SHOT_EARTHSHAKER) ? 20u : 0u;
+        uint8_t child_wp;
+        int16_t cdmg;
+        int32_t cspd;
+        uint8_t cspl;
         d64_vec3 back = { -vel.x, -vel.y, -vel.z };
         d64_mat3 bm;
         int k;
+
+        if (kind == D64_SHOT_EARTHSHAKER) {
+            if (owner == SHOT_OWNER_ROBOT) {
+                child_wp = 59u;
+                cwd = wpn_def(wb, 59u);
+                cdmg = (cwd && cwd->damage[diff] > 0u) ? (int16_t)cwd->damage[diff] : k_w59_dmg[diff];
+                cspd = (cwd && cwd->speed[diff] > 0u) ? (int32_t)cwd->speed[diff] : 80;
+                cspl = (cwd && cwd->splash_radius > 0u) ? cwd->splash_radius : 50u;
+            } else {
+                child_wp = 54u;
+                cwd = wpn_def(wb, 54u);
+                cdmg = (cwd && cwd->damage[diff] > 0u) ? (int16_t)cwd->damage[diff] : 100;
+                cspd = (cwd && cwd->speed[diff] > 0u) ? (int32_t)cwd->speed[diff] : 285;
+                cspl = (cwd && cwd->splash_radius > 0u) ? cwd->splash_radius : 80u;
+            }
+        } else if (kind == D64_SHOT_SMART_MINE) {
+            if (owner == SHOT_OWNER_ROBOT) {
+                child_wp = 49u;
+                cwd = wpn_def(wb, 49u);
+                cdmg = (cwd && cwd->damage[diff] > 0u) ? (int16_t)cwd->damage[diff] : k_w49_dmg[diff];
+                cspd = (cwd && cwd->speed[diff] > 0u) ? (int32_t)cwd->speed[diff] : 65;
+                cspl = cwd ? cwd->splash_radius : 0u;
+            } else {
+                child_wp = 47u;
+                cwd = wpn_def(wb, 47u);
+                cdmg = (cwd && cwd->damage[diff] > 0u) ? (int16_t)cwd->damage[diff] : 25;
+                cspd = (cwd && cwd->speed[diff] > 0u) ? (int32_t)cwd->speed[diff] : 90;
+                cspl = cwd ? cwd->splash_radius : 0u;
+            }
+        } else {
+            if (owner == SHOT_OWNER_ROBOT) {
+                child_wp = 29u;
+                cwd = wpn_def(wb, 29u);
+                cdmg = (cwd && cwd->damage[diff] > 0u) ? (int16_t)cwd->damage[diff] : k_w29_dmg[diff];
+                cspd = (cwd && cwd->speed[diff] > 0u && cwd->speed[diff] <= 120u) ? (int32_t)cwd->speed[diff] : 90;
+                cspl = cwd ? cwd->splash_radius : 0u;
+            } else {
+                child_wp = 19u;
+                cwd = wpn_def(wb, 19u);
+                cdmg = (cwd && cwd->damage[diff] >= 20u) ? (int16_t)cwd->damage[diff] : 35;
+                cspd = (cwd && cwd->speed[diff] > 0u && cwd->speed[diff] <= 110u) ? (int32_t)cwd->speed[diff] : 90;
+                cspl = cwd ? cwd->splash_radius : 0u;
+            }
+        }
+
         if (back.x == 0 && back.y == 0 && back.z == 0)
             back = (d64_vec3){ 0, 0, D64_FIX_ONE };
         d64_mat3_from_fwd(&bm, back);
@@ -3988,8 +4148,11 @@ static void detonate_shot(const d64_level_view_t *lvl, d64_shot_t *sh, d64_vec3 
             };
             d64_shot_t *cs = spawn_shot_ex(owner, child_kind, child_wp, cpos, dir, seg,
                                            cdmg, D64_I2F(cspd), 90u, cspl, 1u);
-            if (cs && kind == D64_SHOT_EARTHSHAKER)
-                cs->is_matter = 1u;
+            if (cs) {
+                cs->src_rob_type = src_rt;
+                if (kind == D64_SHOT_EARTHSHAKER)
+                    cs->is_matter = 1u;
+            }
         }
     }
 }
@@ -4258,30 +4421,17 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
             int32_t dist_i = (int32_t)d64_isqrt64((uint64_t)best_d2);
             int32_t det_r = 5 + (int32_t)(r->radius >= 3u ? r->radius : 6u) + 4;
             if (dist_i < det_r) {
-                unsigned kp;
                 d64_vec3 dpos = r->pos;
                 uint16_t dseg = r->seg;
+                int32_t krad = (r->badass > 0u) ? ((int32_t)r->badass * 2 + 10) : 25;
+                int16_t kdmg = (r->badass > 0u) ? (int16_t)((int32_t)r->badass * 2) : 35;
                 r->active = 0u;
                 r->ai_state = D64_AI_DEAD;
                 gs->robots_destroyed++;
                 spawn_fx_ex(dpos, dseg, 16u, 18u, D64_SPR_EXP_BIG, 0u);
                 spawn_robot_debris(r, gs->tick * 1664525u + (uint32_t)i * 40503u + 19u);
                 emit_sfx(D64_SFX_EXPLODE_BIG, SHOT_OWNER_ROBOT, dpos);
-                for (kp = 0u; kp < gs->player_count; ++kp) {
-                    int32_t dx, dy, dz;
-                    if (!gs->players[kp].alive) continue;
-                    dx = D64_F2I(gs->players[kp].pos.x - dpos.x);
-                    dy = D64_F2I(gs->players[kp].pos.y - dpos.y);
-                    dz = D64_F2I(gs->players[kp].pos.z - dpos.z);
-                    if (dx * dx + dy * dy + dz * dz <= 25 * 25) {
-                        d64_vec3 kdir = d64_vec3_norm((d64_vec3){
-                            gs->players[kp].pos.x - dpos.x,
-                            gs->players[kp].pos.y - dpos.y,
-                            gs->players[kp].pos.z - dpos.z
-                        });
-                        damage_player_impulse(kp, SHOT_OWNER_ROBOT, 35, kdir, 1);
-                    }
-                }
+                apply_splash_ex(lvl, SHOT_OWNER_ROBOT, r->type, dpos, dseg, krad, kdmg);
                 continue;
             }
             if (d64_los_clear(lvl, gs, r->seg, r->pos, target->seg, target->pos)) {
@@ -4407,7 +4557,9 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                     if (r->fire_cd > 0u) {
                         r->fire_cd--;
                     } else if (dist_i <= 12) {
-                        int16_t claw_dmg = (int16_t)(10 + gs->difficulty * 2);
+                        static const int16_t k_claw_dmg[5] = { 5, 9, 12, 15, 18 };
+                        uint8_t cdiff = gs->difficulty > 4u ? 4u : gs->difficulty;
+                        int16_t claw_dmg = k_claw_dmg[cdiff];
                         damage_player_impulse((unsigned)best_p, SHOT_OWNER_ROBOT, claw_dmg, dir, 1);
                         if (r->d2_flags & D64_ROB_D2_EDRAIN)
                             gs->players[best_p].energy = (gs->players[best_p].energy > 12)
@@ -4450,8 +4602,7 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                         if (r->burst_cd > 0u) {
                             r->burst_cd--;
                         } else {
-                            uint8_t wp_id = r->is_boss ? 17u
-                                                       : ((def && def->weapon_type < D64_WPN_COUNT) ? def->weapon_type : 0u);
+                            uint8_t wp_id = (def && def->weapon_type < D64_WPN_MAX) ? def->weapon_type : (r->is_boss ? 17u : 0u);
                             fire_robot_weapon(r, def, wb, diff, target->pos, dir);
                             r->burst_left--;
                             if (r->burst_left > 0u) {
@@ -4471,8 +4622,7 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                         } else if (d64_vec3_dot(r->fwd, dir) >= 56756) { /* within ~30 deg */
                             uint8_t rf = r->is_boss ? 3u
                                                     : ((def && def->rapidfire[diff] > 0u) ? def->rapidfire[diff] : 1u);
-                            uint8_t wp_id = r->is_boss ? 17u
-                                                       : ((def && def->weapon_type < D64_WPN_COUNT) ? def->weapon_type : 0u);
+                            uint8_t wp_id = (def && def->weapon_type < D64_WPN_MAX) ? def->weapon_type : (r->is_boss ? 17u : 0u);
                             fire_robot_weapon(r, def, wb, diff, target->pos, dir);
                             if (rf > 1u) {
                                 r->burst_left = (uint8_t)(rf - 1u);
@@ -4826,7 +4976,13 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                         dy = D64_F2I(sh->pos.y - bot->pos.y);
                         dz = D64_F2I(sh->pos.z - bot->pos.z);
                         if (dx * dx + dy * dy + dz * dz < hit_r * hit_r) {
-                            damage_robot_ex(lvl, bot, sh->owner, sh->damage, sh->is_matter);
+                            int16_t hit_dmg = sh->damage;
+                            if (sh->kind == D64_SHOT_GAUSS && bot->is_boss) {
+                                uint8_t bdiff = gs->difficulty > 4u ? 4u : gs->difficulty;
+                                hit_dmg = (int16_t)(((int32_t)hit_dmg * (int32_t)(10u - bdiff)) / 10);
+                                if (hit_dmg < 1) hit_dmg = 1;
+                            }
+                            damage_robot_ex(lvl, bot, sh->owner, hit_dmg, sh->is_matter);
                             if (sh->persistent) {
                                 sh->last_hit_r = (uint8_t)r_idx;
                                 spawn_fx_ex(prev_pos, sh->seg, 12u, 6u,

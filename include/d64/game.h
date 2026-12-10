@@ -111,12 +111,18 @@ enum {
     D64_EXIT_STOPPED    = 4u  /* 3.0s steady exterior shot while ship banks into space */
 };
 
+/* User music source preference (d64_options_t.music_source). */
+enum {
+    D64_MUSIC_SRC_AUTO = 0u, /* Flashcart SD .WAV if present, else libn64midi GM MIDI */
+    D64_MUSIC_SRC_MIDI = 1u  /* Force libn64midi GM MIDI even when SD tracks exist */
+};
+
 /* User gameplay options persisted across levels. */
 typedef struct {
     uint8_t invert_pitch; /* 0=normal, 1=inverted */
     uint8_t music_on;     /* 1=on, 0=muted */
     uint8_t sfx_on;       /* 1=on, 0=muted */
-    uint8_t pad;
+    uint8_t music_source; /* D64_MUSIC_SRC_AUTO or D64_MUSIC_SRC_MIDI */
 } d64_options_t;
 
 typedef struct {
@@ -191,6 +197,7 @@ typedef struct {
     uint8_t  last_hit_r;   /* last hit robot index (0xFF = none) */
     uint8_t  bounces_left; /* Phoenix Cannon wall bounces remaining */
     uint8_t  is_matter;    /* 1 = matter/missile weapon (for D2 boss gating) */
+    uint8_t  src_rob_type; /* source robot type when owner == SHOT_OWNER_ROBOT (0xFF = none) */
     uint16_t ttl;
     int16_t  damage;
 } d64_shot_t;
@@ -245,6 +252,7 @@ typedef struct {
     uint8_t  thief_flee_ticks; /* Thief-Bot flee timer after steal */
     uint8_t  weapon_toggle;  /* dual-weapon alternating index */
     uint8_t  energy_blobs;   /* D2 boss energy_blobs burst count */
+    uint8_t  badass;         /* D2 death explosion radius/damage scale (0 = none) */
     uint16_t guide_goal_seg; /* Guide-Bot current BFS target segment */
 } d64_robot_t;
 

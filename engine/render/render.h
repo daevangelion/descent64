@@ -27,6 +27,9 @@ typedef struct {
     d64_gpu_counts_t gpu;
 } d64_render_stats_t;
 
+void d64_compute_view_focal(const d64_gpu_viewport_t *vp, int full_w, int full_h,
+                            d64_fix *out_fx, d64_fix *out_fy);
+
 void d64_portal_walk(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                      const d64_ship_t *cam, const d64_gpu_viewport_t *vp,
                      d64_vis_set_t *out);

@@ -2,6 +2,7 @@
 /* Integer/fixed-point portal visibility walk with 2D screen-rect clipping. */
 #include <string.h>
 #include "d64/fixed.h"
+#include "engine/core/sys.h"
 #include "engine/render/render.h"
 
 #define PORTAL_MAX_DEPTH      16u
@@ -9,7 +10,8 @@
 #define PORTAL_MAX_EXPANSIONS 256u
 
 static int project_portal_rect(const d64_portal_t *pt, const d64_ship_t *cam,
-                               const d64_gpu_viewport_t *vp, uint8_t depth,
+                               const d64_gpu_viewport_t *vp, int64_t fx_i, int64_t fy_i,
+                               uint8_t depth,
                                int16_t *rx0, int16_t *ry0, int16_t *rx1, int16_t *ry1)
 {
     const int32_t near_thresh = 2 * D64_FIX_ONE;
@@ -59,9 +61,9 @@ static int project_portal_rect(const d64_portal_t *pt, const d64_ship_t *cam,
     int64_t mid_y = vp->y + half_h;
 
     for (int i = 0; i < 4; ++i) {
-        /* Exact renderer focal ratios: view.focal_x=213 / 160, view.focal_y=213 / 120. */
-        int64_t sx = mid_x + (((int64_t)cx[i] * half_w * 213) / ((int64_t)cz[i] * 160));
-        int64_t sy = mid_y - (((int64_t)cy[i] * half_h * 213) / ((int64_t)cz[i] * 120));
+        /* Exact renderer focal ratios: view.focal_x / 160, view.focal_y / 120. */
+        int64_t sx = mid_x + (((int64_t)cx[i] * half_w * fx_i) / ((int64_t)cz[i] * 160));
+        int64_t sy = mid_y - (((int64_t)cy[i] * half_h * fy_i) / ((int64_t)cz[i] * 120));
         if (sx < minx) minx = sx;
         if (sx > maxx) maxx = sx;
         if (sy < miny) miny = sy;
@@ -96,10 +98,17 @@ void d64_portal_walk(const d64_level_view_t *lvl, const d64_game_state_t *gs,
     uint8_t best_depth[D64_VIS_MAX_SEGS];
     uint8_t queued[D64_VIS_MAX_SEGS];
     unsigned head = 0u, tail = 0u, expansions = 0u;
+    d64_fix fx_fix, fy_fix;
+    int64_t fx_i, fy_i;
 
     memset(out, 0, sizeof(*out));
     if (!lvl || !lvl->loaded || !cam || cam->seg >= lvl->hdr->nsegs)
         return;
+
+    d64_compute_view_focal(vp, (int)sys_display_width(), (int)sys_display_height(),
+                           &fx_fix, &fy_fix);
+    fx_i = (int64_t)(fx_fix / D64_FIX_ONE);
+    fy_i = (int64_t)(fy_fix / D64_FIX_ONE);
 
     memset(seen_idx, 0xff, lvl->hdr->nsegs * sizeof(uint16_t));
 
@@ -148,7 +157,7 @@ void d64_portal_walk(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                 continue;
             }
 
-            if (!project_portal_rect(pt, cam, vp, cur_depth, &px0, &py0, &px1, &py1)) {
+            if (!project_portal_rect(pt, cam, vp, fx_i, fy_i, cur_depth, &px0, &py0, &px1, &py1)) {
                 out->portals_culled++;
                 continue;
             }

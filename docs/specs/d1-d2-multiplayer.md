@@ -42,6 +42,15 @@ deterministic struct (`d64_input_t`), identical for:
   - Stock 4 MiB: 2-player stacked (`320x120` each).
   - 8 MiB Expansion Pak: 2-player (`640x200` each) or 4-player quad
     (`320x200` each at `640x400i`), sharing the loaded mine and texture bank.
+  - **Aspect-Preserving Viewport Projection (Zero Squashing)**:
+    - The full framebuffer `(full_w, full_h)` spans a physical `4:3` display (`full_w` maps to width `4`, `full_h` maps to height `3`).
+    - Because the GPU projects `sx = mid_x + (cx/cz) * (focal_x / 160) * (vp.w / 2)` and `sy = mid_y - (cy/cz) * (focal_y / 120) * (vp.h / 2)`, physical horizontal and vertical scales match **iff**:
+      `focal_x * (vp.w / full_w) == focal_y * (vp.h / full_h)`.
+    - Helper `d64_compute_view_focal(vp, full_w, full_h, &focal_x, &focal_y)`:
+      - For full-screen or 4:3-proportioned viewports (`vp.w * full_h == vp.h * full_w`, e.g. 1P full `320×240` / `640×400` or 4P quad `320×200`), returns canonical `focal_x = 213 * D64_FIX_ONE`, `focal_y = 213 * D64_FIX_ONE`.
+      - For wide stacked 2P splitscreen (`vp.w * full_h > vp.h * full_w`, e.g. `320×119` or `640×199`): widen horizontal FOV slightly (`focal_x = 160 * D64_FIX_ONE`, ~90° HFOV) and compute `focal_y = (focal_x * vp.w * full_h) / (vp.h * full_w)` (~`320 * D64_FIX_ONE`, ~48° VFOV), yielding exact 1:1 physical aspect ratio (circular tunnels, un-squashed robots/doors, comfortable vertical view).
+      - For narrower/square viewports (`vp.w * full_h < vp.h * full_w`, e.g. 3D briefing preview `108×108`): keep `focal_y = 213 * D64_FIX_ONE` and compute `focal_x = (focal_y * vp.h * full_w) / (vp.w * full_h)`.
+    - **Portal Culling Parity (`engine/render/portal.c`)**: `project_portal_rect()` MUST use the exact same `(focal_x, focal_y)` (computed by `d64_compute_view_focal()` from `(vp, sys_display_width(), sys_display_height())`) so portal clipping matches the 3D rasterizer 1:1 in splitscreen!
 - **Online QuakeWorld client/server (`net` TLB unit, `build64` D26 model)**:
   - Authoritative 30 Hz host server (`d64-server`) + thin N64 client over
     SummerCart64 USB datatype `0x40` (IEEE CRC-32 framed) via PC bridge.

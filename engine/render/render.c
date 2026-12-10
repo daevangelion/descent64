@@ -339,8 +339,8 @@ static void render_exterior_scene(const d64_level_view_t *lvl, const d64_game_st
 
     /* 2. Configure 3D exterior view (far = 2000 u covers Earth/Sun at 900 u + terrain). */
     d64_gpu_view_t view;
-    view.focal_x = 213 * D64_FIX_ONE;
-    view.focal_y = 213 * D64_FIX_ONE;
+    d64_compute_view_focal(vp, (int)sys_display_width(), (int)sys_display_height(),
+                           &view.focal_x, &view.focal_y);
     view.near    = (3 * D64_FIX_ONE) / 2;
     view.far     = 2000 * D64_FIX_ONE;
     view.clear   = 0x0001u;
@@ -484,6 +484,29 @@ static uint16_t resolve_batch_material(const d64_level_view_t *lvl, const d64_ga
     return default_mat;
 }
 
+void d64_compute_view_focal(const d64_gpu_viewport_t *vp, int full_w, int full_h,
+                            d64_fix *out_fx, d64_fix *out_fy)
+{
+    d64_fix fx = 213 * D64_FIX_ONE;
+    d64_fix fy = 213 * D64_FIX_ONE;
+
+    if (vp && vp->w > 0 && vp->h > 0 && full_w > 0 && full_h > 0) {
+        int64_t lhs = (int64_t)vp->w * (int64_t)full_h;
+        int64_t rhs = (int64_t)vp->h * (int64_t)full_w;
+        if (lhs > rhs) {
+            /* Wide stacked splitscreen (e.g. 320x120, 640x200): preserve exact 1:1 physical aspect. */
+            fx = 160 * D64_FIX_ONE;
+            fy = (d64_fix)(((int64_t)fx * lhs) / rhs);
+        } else if (lhs < rhs) {
+            /* Narrower/square viewport (e.g. briefing 3D robot preview): preserve exact 1:1 physical aspect. */
+            fy = 213 * D64_FIX_ONE;
+            fx = (d64_fix)(((int64_t)fy * rhs) / lhs);
+        }
+    }
+    if (out_fx) *out_fx = fx;
+    if (out_fy) *out_fy = fy;
+}
+
 void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                      unsigned player_idx, const d64_gpu_viewport_t *vp,
                      d64_vis_set_t *vis_out)
@@ -532,10 +555,10 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
     for (uint16_t i = 0; i < s_vis.count; ++i)
         s_seg_vis_flags[s_vis.list[i].seg] = 1u;
 
-    /* Set RSP viewport & authentic Descent 1 perspective FOV (Render_zoom = 0x9000 -> focal = 213). */
+    /* Set RSP viewport & aspect-preserving perspective FOV (4:3 -> canonical 213; splitscreen -> 1:1 aspect). */
     d64_gpu_view_t view;
-    view.focal_x = 213 * D64_FIX_ONE;
-    view.focal_y = 213 * D64_FIX_ONE;
+    d64_compute_view_focal(vp, (int)sys_display_width(), (int)sys_display_height(),
+                           &view.focal_x, &view.focal_y);
     view.near    = (3 * D64_FIX_ONE) / 2; /* 1.5 world units */
     view.far     = 2000 * D64_FIX_ONE;
     view.clear   = 0x0841u;

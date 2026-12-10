@@ -104,7 +104,39 @@
 
 ---
 
-## 5. Verification (`selftest-d2`)
+## 5. Authentic Damage Parity Rules (D1 & D2)
+
+`[data]` `[spec]` Exact runtime combat math required across both Descent 1 and Descent 2:
+1. **D2 Spreadfire Weapon ID**: On `D64_GAME_FLAG_D1`, player Spreadfire reads `DWPN[20]` (`10` dmg, `200 u/s`); on `D64_GAME_FLAG_D2`, player Spreadfire MUST read **`DWPN[12]`** (`9` dmg, `130 u/s`), because `W20` is a robot weapon in D2.
+2. **Enemy Smart Missile Children (`W29` vs `W19`)**: When `detonate_shot()` spawns Smart Missile (`D64_SHOT_SMART`) children, use **`DWPN[29]`** (`[11,12,13,14,15]` D1, `[4,6,9,11,13]` D2) when `owner == SHOT_OWNER_ROBOT`, and **`DWPN[19]`** (`35`) only when `owner < player_count`.
+3. **D1 Level 27 Super Boss (`boss_flag == 2`)**: Never override `def->weapon_type` with `17` when `def->weapon_type` is valid — Level 7 Boss (`R17`) uses `def->weapon_type == 17` (Smart), and Level 27 Super Boss (`R23`) uses **`def->weapon_type == 28`** (`ROBOT_MEGA_ID`: `[80,80,80,120,150]`, `splash=80`, `homing=1`).
+4. **Authentic Splash Damage (`apply_splash`)**:
+   - Linear distance falloff: `dmg = (max_dmg * (radius - dist)) / radius` (clamped `>= 1` when `dist < radius`).
+   - Wall visibility check: require `d64_los_clear(lvl, gs, seg, center, target_seg, target_pos)` so blasts do not pass through solid walls.
+   - Apply splash to **all** valid targets in range including the player shooter (`owner < player_count` hurts self if within `radius`, taking `dmg / 4` on D2 Trainee `diff == 0` and full falloff otherwise; robots hurt players and other robots of different type).
+5. **D2 Earthshaker & Smart Mine Submunitions**:
+   - Player Earthshaker (`W40`): spawns **6** homing `W54` (`EARTHSHAKER_MEGA_ID`) submunitions reading **`DWPN[54]`** (`dmg=100`, `speed=285`, `splash=80`).
+   - Robot Earthshaker (`W58`, Level 24 Boss `R64`): map `wp_id == 58` in `robot_shot_kind()` to `D64_SHOT_EARTHSHAKER`; on detonation spawns **6** homing `W59` submunitions reading **`DWPN[59]`** (`[9,15,20,27,30]`, `speed=80`, `splash=50`).
+   - Player Smart Mine (`W38`): spawns **6** homing `W47` (`SMART_MINE_HOMING_ID`) submunitions reading **`DWPN[47]`** (`dmg=25`, `speed=90`).
+   - Robot Smart Mine (`W53`, Quartzon Boss `R46`): map `wp_id == 53` to `D64_SHOT_SMART_MINE`; spawns **6** homing `W49` submunitions reading **`DWPN[49]`** (`[12,13,14,15,16]`, `speed=65`).
+6. **Fusion Charge Multiplier**:
+   - Authentic formula: `multiplier = 1.0 + charge_sec / 2.0` -> at `chg` ticks (`0..60`, 30 Hz = `0..2.0 s`), `dmg = (base_dmg * (60 + chg)) / 60` (`1.0×` uncharged to **`2.0×`** at 2.0 s: `60..120`/bolt in D1, `30..60`/bolt in D2; halved in non-coop MP).
+7. **D2 Quad Laser `0.75×` Multiplier**:
+   - On `D64_GAME_FLAG_D2`, when `sh->quad_lasers` is active, scale each laser bolt's damage by `3 / 4` (`(dmg * 3 + 2) / 4`). Keep `1.0×` on `D64_GAME_FLAG_D1`.
+8. **D2 Gauss vs Bosses & Matter-Resistant Bosses**:
+   - When `D64_SHOT_GAUSS` (`W32`) hits any boss (`bot->is_boss`), scale damage by `(10 - diff) / 10` (`100%` Trainee -> `60%` Insane).
+   - Bosses with matter-resistance (`boss_flag == 23` Brimspark Boss) take `splash_dmg / 4` from splash explosions.
+9. **Data-Driven `DWPN[30..40]` & Rounded Cooking**:
+   - `cook_weapons()` rounds `(src->strength[d] + 32768) >> 16` instead of truncating (`9.8 -> 10`, `10.5 -> 11`, `11.2 -> 11`, `12.5 -> 13`), and all D2 player weapons (`30..40`) read `DWPN[wp_id]` with fallback constants.
+10. **Melee / Claw Damage Scaling**:
+    - Scale melee claw damage fairly across difficulties (`[5, 9, 12, 15, 18]` — `5` on Trainee `diff == 0`, matching D2's Trainee `÷ 2` rule).
+11. **D2 `badass` Robot Death Explosions**:
+    - Cook `uint8_t badass` into `d64_rob_def_t` from `DESCENT2.HAM` (`robot_info + 126`, `0` on D1).
+    - Whenever a robot with `badass > 0` dies (whether shot dead or kamikaze contact!), trigger `apply_splash(lvl, SHOT_OWNER_ROBOT, bot->pos, bot->seg, badass * 2 + 10, badass * 2)` (e.g. kamikaze `badass=20` -> `dmg=40, radius=50`, Thief `badass=17` -> `dmg=34, radius=44`, with linear falloff + LOS!).
+
+---
+
+## 6. Verification (`selftest-d2`)
 
 - Add `verify_d2_gameplay()` (`selftest-d2`) in `engine/core/app.c` (runs when `D64_GAME_FLAG_D2`) verifying:
-  - Phoenix wall bounce (`bounces_left` decrements and velocity reflects), Helix 5-bolt fan spawn, Flash missile robot blinding, Afterburner speed boost & charge drain, Guide-Bot friendliness & pathfinding, Thief-Bot item steal & drop on death, and Forcefield switch disable!
+  - Phoenix wall bounce (`bounces_left` decrements and velocity reflects), Helix 5-bolt fan spawn, Flash missile robot blinding, Afterburner speed boost & charge drain, Guide-Bot friendliness & pathfinding, Thief-Bot item steal & drop on death, Forcefield switch disable, D2 Spreadfire (`W12` dmg=9), Fusion `2.0×` charge cap, enemy Smart child `W29` damage, linear splash falloff + LOS, and D2 Quad Laser `0.75×` scaling!

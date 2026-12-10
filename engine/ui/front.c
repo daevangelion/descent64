@@ -522,8 +522,21 @@ static uint32_t front_update(void)
                 g_front.brf_ver++;
                 changed = 1;
             } else if (g_front.sub_cursor == 1u) {
-                g_d64_opts.music_on ^= 1u;
-                d64_music_volume(g_d64_opts.music_on ? 200u : 0u);
+                int st = !g_d64_opts.music_on
+                             ? 2
+                             : ((g_d64_opts.music_source == D64_MUSIC_SRC_MIDI) ? 1 : 0);
+                int ns = (st + dir + 3) % 3;
+                if (ns == 0) {
+                    g_d64_opts.music_on     = 1u;
+                    g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+                } else if (ns == 1) {
+                    g_d64_opts.music_on     = 1u;
+                    g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
+                } else {
+                    g_d64_opts.music_on     = 0u;
+                    g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+                }
+                d64_music_apply_options();
                 changed = 1;
             } else if (g_front.sub_cursor == 2u) {
                 g_d64_opts.sfx_on ^= 1u;
@@ -812,15 +825,14 @@ static void front_draw(void)
             if (zdist < 12)
                 zdist = 12;
 
-            view.focal_x = 213 * D64_FIX_ONE;
-            view.focal_y = 213 * D64_FIX_ONE;
-            view.near    = 2 * D64_FIX_ONE;
-            view.far     = 2000 * D64_FIX_ONE;
-            view.clear   = 0x0001u;
             view.vp.x    = (int16_t)((196 * sw) / (int)D64_WIDTH);
             view.vp.y    = (int16_t)((62  * sh) / (int)D64_HEIGHT);
             view.vp.w    = (int16_t)((108 * sw) / (int)D64_WIDTH);
             view.vp.h    = (int16_t)((108 * sh) / (int)D64_HEIGHT);
+            d64_compute_view_focal(&view.vp, sw, sh, &view.focal_x, &view.focal_y);
+            view.near    = 2 * D64_FIX_ONE;
+            view.far     = 2000 * D64_FIX_ONE;
+            view.clear   = 0x0001u;
             d64_gpu_set_view(&view);
 
             d64_mat3_identity(&xf.rot);
@@ -996,12 +1008,17 @@ static void front_draw(void)
                      sys_display_modes() > 1u ? mode_names[g_front.display_mode % 3u] : "320X240 (4MB)");
         d64_font_draw_centered(160, 92, 1, g_front.sub_cursor == 0 ? sel_col : unsel_col, row_buf);
 
-        d64_snprintf(row_buf, sizeof(row_buf),
-                     g_front.sub_cursor == 1 ? "< MUSIC: %s >" : "MUSIC: %s",
-                     g_d64_opts.music_on
-                         ? (d64_music_sd_active() ? "ON (SD WAV)" : "ON (GM MIDI)")
-                         : "OFF");
-        d64_font_draw_centered(160, 110, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
+        {
+            const char *mus_lbl = !g_d64_opts.music_on
+                                      ? "OFF"
+                                      : (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI
+                                             ? "MIDI ONLY"
+                                             : (d64_music_sd_active() ? "SD WAV" : "AUTO (SD)"));
+            d64_snprintf(row_buf, sizeof(row_buf),
+                         g_front.sub_cursor == 1 ? "< MUSIC: %s >" : "MUSIC: %s",
+                         mus_lbl);
+            d64_font_draw_centered(160, 110, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
+        }
 
         d64_snprintf(row_buf, sizeof(row_buf),
                      g_front.sub_cursor == 2 ? "< SOUND FX: %s >" : "SOUND FX: %s",

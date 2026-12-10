@@ -167,6 +167,7 @@ typedef struct {
     uint8_t smart_blobs;
     uint8_t energy_blobs;
     uint8_t thief;
+    uint8_t badass;
 } d64_pig_robot_t;
 
 typedef struct {

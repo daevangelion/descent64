@@ -67,3 +67,19 @@ When `d64_music_play(song_name, loop, restart)` is called (with `song_name` case
   - Unit test in `selftest` (or dedicated host test) verifies PCM 16-bit stereo AND MS IMA-ADPCM stereo WAV decoding, resampling, volume scaling, looping, and clean fallback to GM MIDI when absent.
 - **CD-Audio Extraction Helper (`tools/cook/rip_cd_audio.py`)**:
   - Clean-room MIT Python 3 CLI utility that parses a standard `.cue`/`.inst` + raw Redbook CD `.bin`/`.gog` image (e.g., Descent 2 CD Tracks 02–09), downsamples 44,100 Hz stereo PCM to 22,050 Hz stereo **MS IMA-ADPCM `.wav`** (pure Python, zero external dependencies — or optional `--pcm` flag!), and writes `track02.wav`..`track09.wav` ready to copy to `sd:/descent64/music/d2/`.
+
+---
+
+## 5. User-Selectable Music Mode (SD Auto vs Forced MIDI vs Off)
+
+- Extend `d64_options_t` (`include/d64/game.h`) with `uint8_t music_source` (reclaiming the existing `pad` byte, keeping `sizeof(d64_options_t) == 4` and SRAM roster compatibility intact!):
+  - `D64_MUSIC_SRC_AUTO = 0u` — Default: stream from flashcart SD card if a matching `.wav` exists, else fall back to `libn64midi` GM MIDI.
+  - `D64_MUSIC_SRC_MIDI = 1u` — Force `libn64midi` GM MIDI even when SD soundtrack files exist on the flashcart!
+- In **Options** (`engine/ui/front.c`) and **Pause** (`engine/core/app.c`), cycle the `MUSIC` row cleanly through **3 states** (Left/Right/A):
+  1. `SD + MIDI` (`music_on = 1, music_source = D64_MUSIC_SRC_AUTO`) — displays `SD WAV` when actively streaming from SD or `AUTO (SD)` when SD idle/absent.
+  2. `MIDI ONLY` (`music_on = 1, music_source = D64_MUSIC_SRC_MIDI`) — forces `libn64midi` GM MIDI immediately!
+  3. `OFF` (`music_on = 0`)
+- **Live Switch (`d64_music_apply_options()`)**:
+  - `engine/snd/music.c` remembers the last requested song (`last_song_name`, `last_level_idx`, `last_is_level`, `last_loop`).
+  - Whenever `music_on` or `music_source` changes in Options or Pause, immediately close any active SD stream (when switching to `MIDI ONLY` or `OFF`) and re-trigger playback of the current song/level using the newly chosen source — no restart or level reload needed!
+  - Persist `music_source` in SRAM pilot options (`engine/save/save.c`, using a free bit in `opts_flags` while staying backwards-compatible with existing saves!).

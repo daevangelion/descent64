@@ -555,7 +555,7 @@ typedef struct {
     uint8_t  weapon_type2; /* 0xff = none, else D2 secondary robot weapon */
     uint8_t  d2_flags;     /* D64_ROB_D2_* */
     uint8_t  energy_blobs; /* D2 boss energy_blobs burst count */
-    uint8_t  pad0;
+    uint8_t  badass;       /* D2 death explosion radius/damage scale (0 = none) */
 } d64_rob_def_t;
 
 /* Cooked Weapon Definition Table (DWPN, 16-byte aligned, 32 B per entry). */
