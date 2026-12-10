@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# TLB code units (text + rodata only; writable state remains resident).
+# Boot-only unit: run once by code_boot() then unloaded permanently.
+init *engine/code/init.o
+# Level/pack loader: loaded on level transitions, unloaded before play.
+load *engine/res/load_*.o
+# Frontend UI (title/menu/difficulty/briefing) + Pak display mode switch.
+front *engine/ui/front.o *plat/n64/display.o
+# 2-player split-screen multi-viewport renderer.
+split *engine/render/split.o
+# Diagnostic / selftest code unit.
+test *engine/code/test.o

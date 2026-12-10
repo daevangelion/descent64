@@ -1,0 +1,183 @@
+# Behavioral Spec: World Progression, Doors, Triggers, Reactors & Demo Levels 1–7
+
+**Scope:** Clean-room behavioral specification for mine doors, blastable/illusory walls, triggers, Energy Centers, Hostages, Reactors, Bosses, self-destruct countdown, mine exit, and campaign progression across Descent 1 Demo Levels 1–7 (`game/game.c`, `tools/cook/cook_pack.c`).
+
+---
+
+## 1. Wall & Door Types
+
+Every wall-bearing segment side cooked from the mine data maps into a `d64_door_t` record with one of five types:
+
+| Type | Constant | Initial State | Passable / Visible | Opening Rule |
+|---|---|---|---|---|
+| `1` | `D64_WALL_BLASTABLE` | Closed (`state=0`, `hp=60`) | Blocks movement & portals | Player shots damage `hp`; at `hp <= 0` explodes (`state=2`, `D64_SFX_EXPLODE`, `"WALL DESTROYED!"`) |
+| `2` | `D64_WALL_DOOR` | Closed (`state=0`) unless `DOOR_OPENED` | Blocks while closed | Opens on player approach (`<26` u) or shot (`<15` u) if unlocked and player holds required key (`BLUE`/`GOLD`/`RED`) |
+| `3` | `D64_WALL_ILLUSION` | Open (`state=2`) | Immediately passable & see-through | Never blocks movement or portal walk (e.g. Energy Center entrances) |
+| `4` | `D64_WALL_OPEN` | Open (`state=2`) | Immediately passable | May carry pass-through triggers (`CONTROL_DOORS`, `MATCEN`, `EXIT`) |
+| `5` | `D64_WALL_CLOSED` | Closed & Locked (`state=0`) | Blocks movement & portals | Opens only when unlocked by a linked trigger (`unlock_mask`) or reactor destruction (`D64_DOOR_FLAG_REACTOR`) |
+
+### Key & Lock Enforcement
+- Key bitmask: `D64_KEY_BLUE` (`1<<0`), `D64_KEY_GOLD` (`1<<1`), `D64_KEY_RED` (`1<<2`).
+- Approaching or shooting a key-locked door without the matching key displays `"BLUE/GOLD/RED KEY REQUIRED!"` and keeps the door sealed.
+- Approaching a reactor-sealed exit door before destroying the reactor displays `"DESTROY REACTOR TO OPEN EXIT!"`.
+- Opening a door emits `D64_SFX_DOOR` and increments `gs->doors_opened`.
+
+---
+
+## 2. Triggers
+
+| Trigger Kind | Trigger Event | Effect |
+|---|---|---|
+| `D64_TRIG_OPEN_DOORS` | Player flies within `22` u OR shoots within `15` u | One-shot: clears `D64_DOOR_FLAG_LOCKED` and opens (`state=2`) all doors matching `(door.unlock_mask & src.trig_mask) != 0`; emits `D64_SFX_DOOR` + `"DOOR UNLOCKED!"` |
+| `D64_TRIG_EXIT` | Player enters exit segment (`sh->seg == dr->seg0`) or flies within `32` u | If `reactor_destroyed == 1` (or level has no reactor/boss), sets `gs->level_complete = 1` + `"MINE EXITED! LEVEL COMPLETE!"` |
+| `D64_TRIG_MATCEN` | Player passes trigger zone | Activates the level's nearest matcen segment (`D64_SEG_FLAG_MATCEN`) to materialize up to `3` reinforcement robots (one every `60` ticks) with an explosion flash & `"MATCEN ACTIVATED!"` cue |
+
+### Timed Door Open/Close, `WallAnims` Cutout Frame Animation & Auto-Close (`[data]` `WallAnims`, `[spec]`)
+- Doors animate smoothly across `open_frac` (`0..30`, `1.0 s` matching `WallAnims.play_time = 1.00s`!) using **real cooked `WallAnims[clip_num]` multi-frame cutout door textures** (NO fake sideways sliding of a static quad!):
+  - `state = 0` (closed, `open_frac == 0`): blocks movement, shots, LOS, AND portal visibility (`d64_door_blocks_vis == 1`); renders frame `0` (`anim_mats[0]`, closed door).
+  - `state = 1` (opening, `open_frac` `1 -> 30`): **immediately opens portal visibility (`d64_door_blocks_vis == 0`)** so the next room is visible straight through the parting cutout door leaves! Blocks ship/robot/shot collision until `open_frac >= 15` (halfway open). Renders stationary doorway quad using `anim_mats[frame]` where `frame = (open_frac * (anim_count - 1)) / 30`, showing the authentic parting Descent door shutters with `D64_GPU_CUTOUT` transparency down the center!
+  - `state = 2` (open, `open_frac == 30`): passable & visible; renders final retracted open doorway frame `anim_mats[anim_count - 1]` (or hidden for destroyed blastable walls / open triggers). If `D64_DOOR_FLAG_AUTO` (`RDL_WFLAG_DOOR_AUTO = 0x10`) is set, starts `close_timer = 150` ticks (`5.0 s`). When `close_timer == 0`, checks that no player or robot is inside `18` u of door center (otherwise extends by `30` ticks), then transitions to `state = 3` (closing, `open_frac` `30 -> 0` -> `state = 0` closed with `D64_SFX_DOOR`)!
+- Non-auto doors (key-unlocked, reactor-unlocked, or switch-unlocked) stay permanently open once opened.
+
+### Animated Wall `ECLIP` Textures, See-Through Fans/Grills/Illusions & Multi-Frame `DSPR` Sprites (`[data]` `Effects` / `Vclip`, `[spec]`)
+- Mine surfaces AND non-`WallAnims` walls/doors (`D64_WALL_CLOSED`, `D64_WALL_ILLUSION`, `D64_WALL_BLASTABLE` with `clip_num == 255` — such as Level 1's spinning `fan01` at `seg=135<->142` and Energy Center shimmering `misc17` curtains at `seg=247..273`) MUST cook with `allow_anim = 1` and render via `d64_res_material_anim(mid, gs->tick, &mat)` so fans spin and Energy Center forcefields animate!
+- When deduplicating undirected `(seg0, seg1)` wall records in `cook_pack.c`, if the second side carries a `tmap2` overlay (like `fan01` or `metl127` grate) while the first side had `tmap2 == 0`, prefer the overlay-bearing side's material and UVs.
+- **See-through cutout walls (fans, grills/grates, windows, Energy Center curtains)**:
+  - At level start (`d64_game_start_match`), set `dr->see_through = 1` on any `d64_door_t` whose `wall_type` is `OPEN`/`ILLUSION` **OR** whose cooked `DTEX` material has `D64_GPU_CUTOUT` (super-transparent `254 -> 255` holes punched through `tmap1`, e.g., `fan01`, `metl127` grills, windows, `misc17`).
+  - `d64_door_blocks_vis(gs, door_idx)` MUST return `0` (see-through) whenever `dr->see_through == 1`, so `portal.c` walks straight through fans, grills, grates, and Energy Center curtains and renders the rooms/robots/powerups visible through the holes!
+  - `d64_door_blocks(gs, door_idx)` continues to block movement & shots on solid `D64_WALL_CLOSED` fans/grills and intact `D64_WALL_BLASTABLE` grates, while `D64_WALL_ILLUSION` Energy Center curtains remain immediately passable (and are cooked + rendered with `d64_res_material_anim()`).
+- Powerups, keys, and hostages cycle their multi-frame `DSPR` VCLIP animations (`frame = (gs->tick / slot.frame_ticks) % slot.frame_count`), while explosions play frames `0..frame_count-1` linearly across `elapsed / max_ttl`.
+
+### Destructible Wall Displays & Monitors (`[data]` `Effects[].dest_bm_num`, `[spec]`)
+- In Descent 1 `DESCENT.PIG`, `Effects[60]` (`0x06ff0`, stride `130 B`) carries `dest_bm_num` (`int32_t` at `+102`), `dest_vclip` (`+106`), `dest_eclip` (`+110`), and `dest_size` (`+114`). Nine wall display/monitor effects (`cwt = 330, 341, 343, 345, 347, 349, 351, 352, 354` -> `dest_bm = 331, 342, 344, 346, 348, 350, 353`) have `dest_bm_num >= 0` and `!(flags & EF_ONE_SHOT)`.
+- **Cook time (`cook_pack.c`)**:
+  - Whenever a solid wall side `(seg, side)` has `tmap2 & 0x3FFF` matching a destructible `Effects[e]` (`dest_bm_num >= 0 && !(flags & 2)`), do **NOT** merge that side with other sides of the same segment — emit it as its own single-quad `d64_seg_batch_t`!
+  - Pre-cook its shattered material `(tmap1, dest_bm_num | (tmap2 & 0xC000))` into `DTEX` (`allow_anim = 0`, static broken glass/dark screen).
+  - Record a `d64_panel_t` (`{ uint16_t seg, batch_idx, dest_mat; uint8_t side, pad; int16_t center[3]; int16_t pad2; }`, max `32` per level; Demo L1–L7 have `<= 10` per level) in `DLVL` (byte-swapped in `load_level.c`).
+- **Runtime (`game.c` & `render.c`)**:
+  - `gs->panel_broken_mask` (`uint32_t`, cleared at level start) tracks which individual displays have been shattered.
+  - Whenever any weapon shot hits a solid wall at `hit_pos` (or explosion splash occurs within `20` u), check unbroken `lvl->panels[pi]` in `hit_seg` (or within `14` u of `panel->center`): set bit `pi`, spawn a `16` u fireball explosion `spawn_fx` at `hit_pos`, emit `D64_SFX_EXPLODE`, and award `+100` score if shot by a player.
+  - In `render.c`, when rendering segment batches, if a batch index belongs to a broken `d64_panel_t`, render that batch using `panel->dest_mat` instead of `batch->material_id` so only the shot monitor shatters into a cracked dark screen!
+
+### Authentic Difficulty Scaling (AI Behavior, Noise Alerting, Matcens, Powerups & Drops) (`[spec]`)
+- Descent 1 `.rdl` levels spawn the same placed objects across all 5 difficulty tiers (`0=Trainee .. 4=Insane`), and differentiate difficulty cleanly through AI behavior, alert radius, matcen wave size, powerup generosity, and drop randomization:
+  - **Stationary guard behavior (`AIB_STILL = 0x80`) & explicit `.rdl` `contains`**:
+    - `d64_formats.c` preserves each `.rdl` object's `contains_type`, `contains_id`, `contains_count` (3 bytes after `last_pos`) and for AI robots (`control_type == 1`) reads the first AI byte `behavior`.
+    - Robots placed with `behavior == 0x80` (`AIB_STILL`) receive `D64_ENT_FLAG_STILL` (`1u << 1`) in `d64_entity_spawn_t.flags`. Stationary guard robots hold their post (turning and firing when the player is in sight, and only switching to active pursuit if directly damaged by the player!).
+  - **Difficulty-scaled noise alerting (`alert_robots_by_hops`)**:
+    - Scale maximum alert hops and radius by difficulty so firing or killing one robot on lower tiers does not pull enemies from 3 rooms away:
+      - `Trainee (0)`: `max_hops = 1`, `max_dist = 45` u
+      - `Rookie (1)`: `max_hops = 1`, `max_dist = 60` u
+      - `Hotshot (2)`: `max_hops = 2`, `max_dist = 75` u
+      - `Ace/Insane (3..4)`: `max_hops = 3`, `max_dist = 90` u
+  - **Difficulty-scaled matcen waves**:
+    - Matcen wave size = `2` on Trainee (`timer = 90`), `3` on Rookie (`timer = 75`), `3 + (diff - 1)` capped at `5` on Hotshot/Ace/Insane (`timer = 60 - diff * 6`).
+  - **Difficulty-scaled pickups & starting missiles**:
+    - Energy and Shield pickups boost by `3 + 3 * (5 - diff)` (`+18` Trainee, `+15` Rookie, `+12` Hotshot, `+9` Ace, `+6` Insane).
+    - Starting Concussion missiles = `2 + 5 - diff` (`7` Trainee, `6` Rookie, `5` Hotshot, `4` Ace, `3` Insane).
+  - **Authentic robot drop counts**:
+    - If a robot carries an explicit `.rdl` `contains_count > 0`, drop that exact item and count on death.
+    - Otherwise, when `Robot_info.contains_prob` succeeds (`(rand & 15) < contains_prob`), drop a **random** count in `1 .. contains_count` (NOT always the maximum `contains_count`!).
+
+### Real RDL Matcen `robot_flags` Spawning (`[data]` from `level03..07.rdl`)
+- Each level's `matcens[]` array (`robot_flags` bitmask + `segnum`) is cooked directly into `DLVL` (`d64_matcen_spawn_t`, up to `8` per level).
+- When a `D64_TRIG_MATCEN` trigger fires, it activates the linked matcen to materialize up to `3` robots whose robot IDs are chosen directly from the set bits of `matcen.robot_flags` (e.g., `0x8` -> `bot[3]` Class 1 Drone; `0x2` -> `bot[1]` Medium Lifter; `0x100000` -> `bot[20]` Platform Laser!) with an explosion flash and `"MATCEN ACTIVATED!"`.
+
+### Typewriter Briefing & Spinning 3D `$R<id>` Robot Previews (`[spec]`)
+- `d64_brf_page_t` carries `int8_t robot_id` (`-1` = none, `0..23` = `$R<id>` robot preview from `briefing.txb`, e.g., `$S3`, `$S10`, `$S13`!).
+- On briefing screens, text reveals progressively in authentic Descent typewriter cadence (~2 characters per frame; pressing `A` while typing finishes the page immediately, pressing `A` again advances to the next page!).
+- When `pg->robot_id >= 0`, `front.c` renders the spinning 3D POF robot model (`DMSH[pg->robot_id]`) cleanly in the briefing viewport over the backdrop!
+
+### 2D Top-Down / Overhead Automap (`[spec]`)
+- `gs->visited_segs[D64_MAX_SEGS / 8]` marks every segment entered or visible during `d64_portal_walk`.
+- Toggling Automap (via Pause Menu -> `AUTOMAP` or pressing `L + START` / `L` hold? Even simpler: **`D-Pad` / Pause -> `AUTOMAP`** or tapping **`L`** toggles Automap overlay cleanly!) draws an authentic Descent-style green/blue/yellow overhead projection of all visited segments around the player, highlighting:
+  - Visited segments in green wireframe (`0x2fe9`)
+  - Energy Centers (`FUELCEN`) in gold (`0xffe1`)
+  - Locked Key Doors in Blue/Gold/Red
+  - Reactor / Exit markers (once discovered or reactor destroyed) in pulsing red (`0xf801`)
+  - Player ship arrow at center oriented along `orient.f`!
+
+---
+
+## 3. Energy / Fuel Centers
+
+- Any segment flagged `D64_SEG_FLAG_FUELCEN` (`mine seg.special == 1`) acts as a PTMC Energy Recharge Center.
+- While an alive player ship is inside a `FUELCEN` segment and `energy < 100`:
+  - Recharges `+2` energy every 2 ticks (`+30` energy/sec) up to `100`.
+  - Displays `"RECHARGING ENERGY"` periodically on the HUD.
+
+---
+
+## 4. Robots, Reactors & Level 7 Boss
+
+### 4.1 Regular Robots
+- Track nearest alive, uncloaked player within `140` world units.
+- Move toward target when farther than `22` units (`dir >> 4` per tick) and fire plasma bolts (`damage = 7 + difficulty`, `speed = 110 u/s`, cooldown `58 - 6 * difficulty` ticks).
+- Base HP: `28 + (id & 3) * 14 + difficulty * 6`. Destruction awards `+500` score and increments `robots_destroyed`.
+
+### 4.2 Mine Reactor (`D64_ENT_REACTOR`)
+- Stationary in its control-center segment; rotates continuously and defends itself when an uncloaked player is within `120` units (`damage = 10`).
+- HP: `180 + difficulty * 40`. Hit radius: `16` world units. Destruction awards `+5000` score and triggers mine self-destruct.
+
+### 4.3 Level 7 Superhulk Boss (`D64_ENT_FLAG_BOSS`, robot ID `17`)
+- Active boss encounter on Level 7 (Mercury Core). Tracks uncloaked players within `220` units, advances faster (`dir >> 3`), and fires heavy bolts (`damage = 14`, cooldown `34 - 6 * difficulty`).
+- HP: `420 + difficulty * 90`. Hit radius: `16` world units. Destruction awards `+5000` score and triggers mine self-destruct.
+
+---
+
+## 5. Self-Destruct Countdown & Exit Sequence
+
+When the Reactor (or Boss) is destroyed (`trigger_reactor_destruction`):
+1. Sets `gs->reactor_destroyed = 1`.
+2. Starts countdown timer:
+   $$\text{countdown\_ticks} = (45 - 4 \times \text{difficulty}) \times 30$$
+   (`45 s` Trainee, `41 s` Rookie, `37 s` Hotshot, `33 s` Ace, `29 s` Insane).
+3. Automatically unlocks and opens every door flagged `D64_DOOR_FLAG_REACTOR` (including the exit tunnel door).
+4. Emits `D64_SFX_EXPLODE` + `D64_SFX_ALARM` and displays `"REACTOR DESTROYED! GET TO THE EXIT!"`.
+5. HUD flashes `"SELF-DESTRUCT: SS.T SEC"`; alarm chirps every second during the final 10 seconds.
+6. **Authentic Descent 1 4-Stage Exit Tunnel & Planet Surface Escape Sequence (`gs->exit_seq_active`, `[data]` verified on all 7 Demo levels)**:
+   - Every Demo Level 1–7 has a real 14-to-26-segment connected exit tunnel behind the `D64_TRIG_EXIT` (`0x0008`) exit door leading to the exterior (`child == -2`, `exit_segnum`), plus a real `levelXX.txb` exterior script (`moon01..03.bbm` terrain, `lev01ter.bbm` `16×16` cratered heightmap, `earth.bbm`/`sun.bbm` sky billboard, and `POF[41]`/`POF[42]` intact & destroyed mine exit structures).
+   - Do **NOT** exit the level immediately from 32 units outside the exit door! The player must fly **through** the unlocked/open exit doorway (`!d64_door_blocks(gs, exit_door)`) into `dr->seg1` (or cross within `10` u of the open doorway center).
+   - Crossing into the exit tunnel starts `gs->exit_seq_active = 1` (`exit_stage = D64_EXIT_FLYTHROUGH = 1`) and traces the real connected exit tunnel chain (`exit_chain[32]`, `exit_chain_len`, ending at `exit_segnum` where a side has `child == -2`):
+     1. **Stage 1 — `D64_EXIT_FLYTHROUGH` (first `1/3` of the exit tunnel, 1st-person autopilot)**:
+        - Autopilot flies the player smoothly down `exit_chain[0 .. transition_idx]` at `~50 u/s` in **1st-person cockpit view**, aligning orientation smoothly to the tunnel direction while small wall explosions erupt ahead and big explosions chase behind with rumble/shake.
+     2. **Stage 2 — `D64_EXIT_LOOKBACK` (remaining `2/3` of the tunnel — FRONT-FACING letterboxed flyby!)**:
+        - When the Pyro-GX reaches `transition_idx = exit_chain_len / 3`:
+          - Spawn a dedicated **front-facing flyby camera** (`exit_cam`) `~7` units **AHEAD** of the Pyro-GX along the tunnel, offset slightly off-center sideways (`~25%` of tunnel half-width) and flying **1.25× faster** (`~62.5 u/s`) for ~2 seconds before matching the Pyro-GX's speed (`~50 u/s`).
+          - **Camera orientation looks BACKWARD down the tunnel toward the approaching Pyro-GX** (`cam.orient.f = -tunnel_fwd`, `cam.orient.r = -tunnel_right`, `cam.orient.u = +tunnel_up`), framed in cinematic **letterbox** bars (top/bottom `24` px black bars, normal HUD hidden).
+          - Render the approaching textured **3D Pyro-GX (`D64_MESH_SHIP`)** head-on from the front as it screams down the tunnel with mine-collapse fireballs erupting behind it!
+     3. **Stage 3 — `D64_EXIT_OUTSIDE` (`2.0 s` / `60` ticks — bursting out onto the moon/planet surface!)**:
+        - The instant the front-facing `exit_cam` reaches the final tunnel segment (`exit_segnum`, with `child == -2`):
+          - Switch rendering from the interior mine to the **Exterior Planet Surface Scene**:
+            - **Pitch-black deep space sky** with a deterministic **starfield** (64 crisp stars in the upper sky hemisphere of `surface_orient`, drawn before 3D so terrain/exit/ship naturally occlude them).
+            - **Earth / Sun Sky Billboard** (`exit_sat_mat`, `64×64` CI4 cutout from `earth.bbm`/`sun.bbm`, placed at `mine_exit_point + sat_dir * 900` scaled by `sat_size`).
+            - **Cratered Moon / Venus / Mercury 3D Terrain** (`16×16` pre-baked RSP mesh from `lev01ter.bbm` with `GRID_SCALE = 40` u, `HEIGHT_SCALE = 1` u above `min_h`, directional sunlight Gouraud vertex lighting, textured with `moon01..03.bbm` at `1/4` repeat per cell, anchored so grid vertex `(org_i=bmy, org_j=bmx)` sits at `mine_ground_exit_point = mine_exit_point - 20 * mine_exit_orient.u` in the `surface_orient` frame!).
+            - **Mine Exit Structure** at `mine_exit_point + 15 * mine_exit_orient.f` with `mine_exit_orient`: renders intact **`D64_MESH_EXIT` (`POF[41]`)** until the massive exit explosion passes half-life, then swaps to **`D64_MESH_EXIT_DESTROYED` (`POF[42]`)**!
+          - **Camera motion (`EL_OUTSIDE`)**: `exit_cam` continues looking back toward the mine exit mouth while backing out into space at `-2 * FLY_SPEED` along `cam.orient.f` (and drifting slightly down `-FLY_SPEED / 10` along `cam.orient.u`), smoothly rolling level with the planet surface (`surface_orient.u`) over the `2.0 s` pull-back!
+          - **Pyro-GX burst-out & Giant Mine Explosion**: The Pyro-GX rockets straight out of the mine exit mouth at `50 u/s` toward and past the front-facing camera. As soon as the Pyro-GX clears `mine_side_exit_point` (`dot(ship.pos - mine_side_exit_point, mine_exit_orient.f) > 0`), trigger the **massive mine exit explosion** (`D64_SPR_EXPLODE`, huge `~50` u fireball positioned `30` u toward the camera from `mine_side_exit_point`, `D64_SFX_EXPLODE`, intense shake); at half-life of the explosion, set `exit_mine_destroyed = 1` so `POF[41]` blasts into `POF[42]`!
+     4. **Stage 4 — `D64_EXIT_STOPPED` (`3.0 s` / `90` ticks — banking away into space!)**:
+        - `exit_cam` holds steady watching the smoking destroyed mine exit crater, cratered lunar/Venus/Mercury terrain, and Earth/Sun sky while the Pyro-GX smoothly banks and pitches toward `station_dir` and rockets away across the planet surface!
+        - After `90` ticks (or if the player presses `A`/`START` after `20` ticks to skip), complete the level (`gs->level_complete = 1`) cleanly.
+   - Pressing `A`/`START` after `20` ticks of the exit sequence allows skipping straight to level completion (also used cleanly by automated selftests).
+7. Letting the countdown reach `0` before entering the exit tunnel destroys the mine and sets `gs->game_over = 1`.
+
+---
+
+## 6. Campaign Progression & Demo Levels 1–7 Contract
+
+Between levels (`d64_game_carry_players`):
+- **Preserved**: `score` (including level tally bonus), `lives`, `primary_mask`, `weapon`, `laser_level`, `quad_lasers`, `vulcan_ammo`, `sec_weapon`, `sec_ammo[]` (Concussion topped up to at least `3`), and `shields`/`energy` (topped up to at least `100`).
+- **Reset**: `keys = 0` (keys are level-local).
+
+### Demo Episode (Levels 1–7) Completion Contract
+Every level 1–7 is verified by `verify_demo_levels_completable()` in both host and N64 `ares` selftests:
+
+| Level | Mine Name | Planet Briefing | Required Keys | Objective |
+|---|---|---|---|---|
+| 1 | Lunar Outpost | `$S5` (`moon01.pcx`) | Gold | Destroy Reactor -> Exit Tunnel |
+| 2 | Lunar Scilab | `$S6` (`moon01.pcx`) | Blue, Gold | Destroy Reactor -> Exit Tunnel |
+| 3 | Lunar Military Base | `$S7` (`moon01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
+| 4 | Venus Atmospheric Lab | `$S8` (`venus01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
+| 5 | Venus Nickel-Iron Mine | `$S9` (`venus01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
+| 6 | Mercury Solar Lab | `$S11` (`merc01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
+| 7 | Mercury Core | `$S12` (`merc01.pcx`) | Blue, Gold, Red | Destroy Boss / Reactor -> Exit -> Demo Ending (`ending.txb`) |

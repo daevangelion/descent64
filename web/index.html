@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Descent 64 — Client-Side WebAssembly N64 ROM Patcher (Author: daevangelion) -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Descent 64 — Browser N64 ROM Patcher</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div>
+        <p class="brand-kicker">Clean-Room MIT N64 Engine &bull; Zero-Backend WebAssembly Patcher</p>
+        <h1>DESCENT 64</h1>
+        <p class="subtitle">
+          Bring your own <strong>Descent 1</strong> game files (Registered v1.4a GOG/CD or Shareware v1.4)
+          to cook textures, 3D mines, robots, SFX, and General MIDI music into a real Nintendo 64
+          <code>.z64</code> cartridge ROM — 100% locally in your browser.
+        </p>
+      </div>
+      <div class="hero-actions">
+        <a class="btn" id="btn-download-base" href="descent64-base.z64" download="descent64-base.z64">
+          Download MIT Synth ROM
+        </a>
+      </div>
+    </header>
+
+    <section class="status-strip" aria-label="Patcher asset status">
+      <div class="pill" id="status-wasm">
+        <span class="pill-label"><span class="dot"></span>WASM Cooker</span>
+        <span class="pill-val">Loading...</span>
+      </div>
+      <div class="pill" id="status-base">
+        <span class="pill-label"><span class="dot"></span>MIT Base ROM</span>
+        <span class="pill-val">Loading...</span>
+      </div>
+      <div class="pill" id="status-gmbk">
+        <span class="pill-label"><span class="dot"></span>FluidR3 GM Bank</span>
+        <span class="pill-val">Loading...</span>
+      </div>
+    </section>
+
+    <main class="grid">
+      <section>
+        <div class="card">
+          <h2 class="card-title">
+            <span>1. Select Descent 1 Data Files</span>
+            <button type="button" class="btn btn-sm" id="btn-clear">Reset</button>
+          </h2>
+
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop Descent 1 files or click to select">
+            <div class="drop-icon">[ DROP GAME DATA ]</div>
+            <p class="drop-main">Drop <code>DESCENT.HOG</code> + <code>DESCENT.PIG</code> or an archive here</p>
+            <p class="drop-sub">
+              Accepts Registered v1.4a (GOG/CD) or Shareware v1.4 (<code>desc14sw</code>), directly or inside
+              <code>.zip</code> / <code>.tar.gz</code> / <code>.tgz</code> archives. Nothing is uploaded.
+            </p>
+            <input id="file-input" type="file" multiple accept=".hog,.pig,.zip,.gz,.tgz,.tar">
+          </div>
+
+          <div class="slots">
+            <div class="slot" id="slot-hog">
+              <div class="slot-name">DESCENT.HOG</div>
+              <div class="slot-val" id="slot-hog-val">Waiting for file...</div>
+            </div>
+            <div class="slot" id="slot-pig">
+              <div class="slot-name">DESCENT.PIG</div>
+              <div class="slot-val" id="slot-pig-val">Waiting for file...</div>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="btn-patch" disabled>
+              Cook &amp; Patch N64 ROM
+            </button>
+            <button type="button" class="btn btn-success" id="btn-download" disabled>
+              Download descent64.z64
+            </button>
+          </div>
+
+          <div class="result-box" id="result-box" aria-live="polite">
+            <div class="badge-row">
+              <span class="badge" id="result-badge">Ready</span>
+              <span id="result-time" style="font-family: var(--mono); font-size: 0.76rem; color: var(--text-dim);"></span>
+            </div>
+            <div class="kv-grid" id="result-kpis">
+              <div class="kv">
+                <div class="kv-k">Levels</div>
+                <div class="kv-v" id="kpi-levels">-</div>
+              </div>
+              <div class="kv">
+                <div class="kv-k">ROM Size</div>
+                <div class="kv-v" id="kpi-size">-</div>
+              </div>
+              <div class="kv">
+                <div class="kv-k">Edition</div>
+                <div class="kv-v" id="kpi-edition">-</div>
+              </div>
+            </div>
+            <div class="hash-row" id="hash-row">
+              <span style="color: var(--text-muted);">SHA-256</span>
+              <span class="hash-val" id="result-sha256">-</span>
+              <button type="button" class="btn btn-sm" id="btn-copy-hash">Copy</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">
+            <span>2. Patcher Telemetry Log</span>
+            <button type="button" class="btn btn-sm" id="btn-clear-log">Clear</button>
+          </h2>
+          <pre class="log-box" id="log-box">Descent 64 WebAssembly ROM Patcher initialized.
+Waiting for runtime assets...</pre>
+        </div>
+      </section>
+
+      <aside>
+        <div class="card">
+          <h2 class="card-title"><span>N64 Hardware Support</span></h2>
+          <ul class="spec-list">
+            <li>
+              <strong>Stock 4 MiB N64</strong><br>
+              Full-speed native RSP 3D microcode at 320&times;240 with Bank 2 framebuffer / Bank 3 Z-buffer
+              isolation, 4 KiB TLB code paging, and zero post-boot heap allocations.
+            </li>
+            <li>
+              <strong>8 MiB Expansion Pak (Optional)</strong><br>
+              Automatically unlocks triple-buffered async framebuffers, 640&times;400 hi-res mode,
+              and 2-Player local split-screen multiplayer.
+            </li>
+            <li>
+              <strong>SRAM 256K Saves</strong><br>
+              Persists pilot roster, high scores, and campaign save slots on real hardware,
+              flashcarts (EverDrive / SummerCart64), and accurate emulators (ares).
+            </li>
+            <li>
+              <strong>HMP General MIDI Audio</strong><br>
+              Converts Descent 1 HMP tracks in-browser into libn64midi banks using MIT-licensed
+              FluidR3_GM ADPCM instrument samples.
+            </li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title"><span>N64 Controller Layout</span></h2>
+          <div class="controls-grid">
+            <div class="ctrl"><kbd>Stick</kbd> Pitch &amp; Yaw</div>
+            <div class="ctrl"><kbd>C-Pad</kbd> Slide / Thrust</div>
+            <div class="ctrl"><kbd>Z</kbd> Fire Primary</div>
+            <div class="ctrl"><kbd>R</kbd> Fire Secondary</div>
+            <div class="ctrl"><kbd>A</kbd> / <kbd>B</kbd> Forward / Reverse</div>
+            <div class="ctrl"><kbd>L</kbd> Bank / Roll</div>
+            <div class="ctrl"><kbd>D-Pad</kbd> Cycle Weapons</div>
+            <div class="ctrl"><kbd>Start</kbd> Pause / Menu</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <div>
+        Clean-room MIT engine &amp; WASM patcher by <strong>daevangelion</strong>.
+        MIDI samples: <a href="FluidR3_GM-LICENSE.txt" target="_blank" rel="noopener">FluidR3_GM (MIT)</a>.
+      </div>
+      <div>
+        No copyrighted Descent game assets are hosted or distributed on this site.
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="patcher.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# Build outputs & local game data (never commit)
+/build/
+/data/
+*.z64
+!web/descent64-base.z64
+*.pack
+*.elf
+*.map
+*.sym
+*.o
+*.d
+*.a
+__pycache__/
+*.pyc
+.DS_Store

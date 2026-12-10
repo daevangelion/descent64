@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install clang & lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Provenance & privacy gate
+        run: make provcheck
+
+      - name: Build C99 WebAssembly ROM patcher
+        run: make wasm
+
+      - name: Verify JS syntax
+        run: |
+          node --check web/patcher.js
+          node --check tools/wasm/test_wasm.mjs
+
+      - name: Build native C99 cooker & synth smoke test
+        run: |
+          mkdir -p build/ci
+          gcc -std=c99 -O2 -Wall -Wextra -Iinclude -Itools/cook \
+            tools/cook/cook_pack.c tools/cook/d64_formats.c tools/cook/d64_midi_cook.c \
+            -lm -o build/ci/cook_pack
+          ./build/ci/cook_pack --synth --out build/ci/synth.pack
+          ls -lh build/ci/synth.pack web/descent64-patcher.wasm

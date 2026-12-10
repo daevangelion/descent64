@@ -1,0 +1,124 @@
+# Behavioral Spec: Menus, Briefings, Pause, Tally & HUD
+
+**Scope:** Clean-room behavioral specification for the `front` TLB code unit (`engine/ui/front.c`), in-game Pause overlay (`engine/core/app.c`), and 3D gameplay HUD (`engine/render/render.c`).
+
+---
+
+## 1. Frontend State Machine (`front` TLB Code Unit)
+
+The entire frontend lives in a 12 KiB (3-page) `tlbcode` unit (`engine/ui/front.o` + `plat/n64/display.o`) that is **completely unloaded during gameplay** so zero frontend code or backdrop RAM remains resident in 4 MiB play. Backdrops (`320×200` CI8 + 512 B RGBA5551 TLUT) stream one at a time into the borrowed `tex` pool; pre-wrapped briefing pages stream into the borrowed `level` pool.
+
+### Authentic Descent 1 Visual Menu Styling (`[spec]`)
+- **`menu.pcx`** already displays the large crimson **`DESCENT`** logo across the top (`y = 0..54`) over dark volcanic rock (`y = 55..240`). Do **NOT** cover `menu.pcx` with a large opaque gray rectangle or duplicate `"DESCENT 64"` beneath the logo!
+- Render crisp **centered, drop-shadowed typography** (`d64_font_draw_shadow` / `d64_font_draw_centered` with `+1,+1` black shadow `0x0001u` behind foreground text; `scale = 1` with clean spacing or `scale = 2` on primary titles) **directly over `menu.pcx`**!
+- **Selection styling**:
+  - Unselected items: warm Descent stone-silver (`0xce79u`) with black drop shadow.
+  - Selected item: **pulsing bright Descent amber/gold** (smoothly oscillating every ~6 ticks between `0xffe1u` gold and `0xffffu` bright white-gold using a `menu_tick` counter incremented in `front_draw`/`front_update`) with crisp flanking markers or arrow highlight (`< ... >` for adjustable `MODE` / `LEVEL` / `OPTIONS` rows).
+- **Title Screen (`D64_FRONT_TITLE`)**: NO opaque gray box! Draw centered drop-shadowed pulsing `"PRESS START"` (`y = 204`) and subtle `"8MB EXPANSION PAK"` / `"STOCK 4MB RDRAM"` (`y = 222`) directly over `descent.pcx`.
+- **Main Menu (`D64_FRONT_MENU`)**: Centered directly on the dark stone canvas (`y = 64..192`, 16 px vertical row pitch) with zero opaque panel covering `menu.pcx`:
+  - `PILOT: <NAME>` (opens Pilot Roster manager `D64_FRONT_PILOT`)
+  - `NEW GAME` (starts selected unlocked level -> `D64_FRONT_DIFFICULTY`)
+  - `LOAD GAME` (opens 5-slot mid-level save browser `D64_FRONT_LOAD`)
+  - `< 1P CAMPAIGN >` / `< 2P CO-OP SPLIT >` / `< 2P ANARCHY SPLIT >`
+  - `< L1: LUNAR OUTPOST >` .. `< L<N>: ... >` (in Campaign/Co-op, cycles ONLY levels unlocked by the active pilot so unlocked earlier levels can be replayed freely; in 2P Anarchy, all cooked levels are selectable)
+  - `OPTIONS`
+  - `VIEW BRIEFING`
+  - `CREDITS`
+  - Subtle centered footer (`y = 216`, `0x8c71u`): `D-PAD: SELECT   A: CONFIRM`
+- **Pilot Roster (`D64_FRONT_PILOT`) & Callsign Editor (`D64_FRONT_PILOT_EDIT`)**:
+  - Lists 4 Pilot slots over `menu.pcx` (occupied slots show callsign, unlocked level range e.g. `L1-L3`, and total score; empty slots show `< NEW PILOT >`).
+  - `A` / `START` selects an occupied pilot (or opens Callsign Editor on an empty slot); `R` / `C-RIGHT` renames an occupied pilot; `Z` (with 2-step confirmation) deletes a pilot; `B` returns to Main Menu.
+  - Callsign Editor lets the user edit up to 8 uppercase characters (`A-Z`, `0-9`, `-`, space) using `D-Pad Up/Down` to change character, `D-Pad Left/Right` or `A`/`B` to move/backspace, `START` to confirm & save to SRAM, `L` to cancel.
+- **Load Game (`D64_FRONT_LOAD`)**:
+  - Lists 5 mid-level save slots over `menu.pcx` (occupied slots show `SLOT N: <PILOT> L<lvl> SCR:<score>`; empty slots show `SLOT N: -- EMPTY --`).
+  - `A` / `START` on an occupied slot launches directly into that saved level and restores the full mid-level state; `B` returns to Main Menu.
+- **Difficulty & Options (`D64_FRONT_DIFFICULTY`, `D64_FRONT_OPTIONS`)**: Centered directly over `menu.pcx` with a bright amber section title (`SELECT DIFFICULTY` / `OPTIONS` at `y = 66` with a thin 1-px amber accent rule) and centered drop-shadowed rows — zero bulky gray panel! Changing any option immediately persists to SRAM via `d64_save_sync_options()`.
+- **Briefing (`D64_FRONT_BRIEFING`) — Multi-Buffer Delta Sync (`[spec]`)**:
+  - **NEVER redraw the full briefing backdrop or already-typed text every frame** (doing so re-emits thousands of per-pixel RDP fill rectangles per frame and slows down real N64 hardware!).
+  - Track per-framebuffer sync state across all active hardware display buffers (`D64_FRONT_MAX_BUFS = 3`, queried via `d64_gpu_surface_index()`):
+    - `brf_buf_ver[slot]`: page/screen generation counter (bumped on page change, screen entry, or display mode switch).
+    - `brf_buf_chars[slot]`: count of typewriter characters already rendered into framebuffer `slot`.
+  - Use `d64_gpu_frame_begin_keep(draw_3d_robot)` (attaches framebuffer/Z-buffer **without** clearing color or depth).
+  - On the first visit of framebuffer `slot` to the current page (`brf_buf_ver[slot] != g_front.brf_ver`), blit the full backdrop once, draw the bottom footer hint once, and reset `brf_buf_chars[slot] = 0`.
+  - Each frame, draw **ONLY** the delta slice of characters `[brf_buf_chars[slot] .. target_chars)` into the current framebuffer (typically 2–6 newly typed characters per frame, and **0** once typing finishes!), advancing `brf_buf_chars[slot] = target_chars`.
+  - When `draw_3d_robot == 1`:
+    - Place the 3D robot monitor viewport at `(196, 62, 108, 108)` (clear of briefing header text lines!).
+    - Scissor ONLY to that `108×108` sub-rect, clear Z ONLY inside that sub-rect (`d64_gpu_clear_rect(..., clear_z=1)`), refresh ONLY that `108×108` sub-rect of the backdrop (`d64_gpu_2d_blit_ci8_sub`), and render the spinning textured 3D POF robot (`d64_render_draw_mesh_submodel`, `focal_x = focal_y = 213`, camera distance `z = max(12, rad * 2 + 3)`).
+- **Tally / Controls / Game Over**: Clean slim dark-bordered window (`0x0843u` fill, thin 1-px Descent amber/steel border) with centered drop-shadowed headers and neatly aligned rows.
+
+### States & Transitions
+
+1. **`D64_FRONT_TITLE`** (`descent.pcx`, music: `DESCENT`):
+   - Displays Descent logo backdrop, detected RDRAM banner (`STOCK 4MB RDRAM` or `8MB EXPANSION PAK`), and `PRESS START`.
+   - `START` or `A` -> `D64_FRONT_MENU`.
+2. **`D64_FRONT_MENU`** (`menu.pcx`, music: `DESCENT`):
+   - `PILOT: <NAME>` -> `D64_FRONT_PILOT` (select, create, rename, or delete up to 4 pilots)
+   - `NEW GAME` -> `D64_FRONT_DIFFICULTY`
+   - `LOAD GAME` -> `D64_FRONT_LOAD` (select any of 5 mid-level SRAM save slots -> `D64_FRONT_LAUNCH` with `load_slot >= 0`)
+   - `MODE` (`D-Pad L/R`): `1P CAMPAIGN`, `2P CO-OP SPLIT`, `2P ANARCHY SPLIT`
+   - `LEVEL` (`D-Pad L/R`): selects starting level (`L1: LUNAR OUTPOST` .. `L7: MERCURY CORE`, plus levels 8–27 when full registered data is cooked); gated by active pilot's `unlocked_mask` in Campaign/Co-op so unlocked earlier levels can be replayed freely, and unrestricted in `2P ANARCHY SPLIT`
+   - `OPTIONS` -> `D64_FRONT_OPTIONS`
+   - `VIEW BRIEFING` -> `D64_FRONT_BRIEFING` (Intro + Level 1 pages, returns to Menu)
+   - `CREDITS` -> `D64_FRONT_BRIEFING` (Credits pages on `stars.pcx`, music: `CREDITS`, returns to Menu)
+   - `B` -> `D64_FRONT_TITLE`
+2b. **`D64_FRONT_PILOT` / `D64_FRONT_PILOT_EDIT`** (`menu.pcx`):
+   - 4-slot Pilot Roster; selecting an occupied pilot loads their unlocked levels and preferred difficulty; selecting an empty slot or pressing `R`/`C-RIGHT` opens the 8-char Callsign Editor; `Z` twice deletes a pilot.
+2c. **`D64_FRONT_LOAD`** (`menu.pcx`):
+   - 5-slot mid-level save browser; pressing `A`/`START` on a valid slot sets `g_front.load_slot = slot` and returns launch so `engine/core/app.c` loads that saved level and restores exact mid-level state.
+3. **`D64_FRONT_DIFFICULTY`** (`menu.pcx`):
+   - 5 authentic tiers: `TRAINEE` (0), `ROOKIE` (1, default), `HOTSHOT` (2), `ACE` (3), `INSANE` (4).
+   - `A` / `START`:
+     - In `2P ANARCHY SPLIT`: launches directly (`D64_FRONT_LAUNCH`).
+     - In Campaign/Co-op starting at Level 1: opens Intro + Level 1 Briefing (`BRIEFING` music) -> `D64_FRONT_LAUNCH`.
+     - Starting at Level 2–7: opens that level's Planet Briefing -> `D64_FRONT_LAUNCH`.
+   - `B` -> `D64_FRONT_MENU`.
+4. **`D64_FRONT_OPTIONS`** (`menu.pcx`):
+   - `VIDEO`: cycles `320X240`, `640X240 PAK`, `640X400 PAK` when Expansion Pak is present (locked to `320X240 (4MB)` on stock 4 MiB).
+   - `MUSIC`: toggles `ON (GM MIDI)` / `OFF` (immediately calls `d64_music_volume(200 / 0)`).
+   - `SOUND FX`: toggles `ON` / `OFF`.
+   - `INVERT PITCH`: toggles `NO` / `YES`.
+   - `VIEW CONTROLS` -> `D64_FRONT_CONTROLS` (`stars.pcx` reference card).
+5. **`D64_FRONT_BRIEFING`** (backdrop per page: `brief01..03`, `moon01`, `venus01`, `merc01`, `stars`, `end01`):
+   - Displays pre-wrapped lines with Descent 3-color coding: green (`$C1`, `0x2fe9`), light gray/white (`$C2`, `0xdedb`), yellow (`$C3`, `0xffe1`).
+   - `A`: next page (or launches/exits on last page).
+   - `START`: skips remaining pages immediately to target screen / level launch.
+   - `B`: previous page in same category, else returns to prior menu.
+6. **`D64_FRONT_TALLY`** (`scores.pcx`, music: `ENDLEVEL`):
+   - Shown after `gs->level_complete == 1` (immediately after `d64_save_record_level_clear()` persists pilot progress and unlocks `level_index + 1` in SRAM).
+   - Displays Level Number & Name, Mission Time (`M:SS`), Robots Destroyed (`killed/total`), Hostages Rescued (`rescued/total`), Shield/Energy Bonus (`shields*10 + energy*5`), Total Score, and a green SRAM status line (`LEVEL <N> UNLOCKED - SAVED!` or `PROGRESS SAVED`).
+   - `A` / `START`:
+     - After Level 7 (Demo Finale) or final cooked level -> opens Ending Briefing (`ending.txb` on `end01.pcx`, music: `ENDGAME`) -> returns to Main Menu.
+     - Otherwise advances to `level_index + 1` with `carry_players = 1` -> next level's Planet Briefing -> launches next level.
+7. **`D64_FRONT_GAMEOVER`** (`stars.pcx`, music: `DESCENT`):
+   - Shown after `gs->game_over == 1`.
+   - `RETRY LEVEL` (restarts current level fresh) or `MAIN MENU`.
+
+---
+
+## 2. In-Game Pause Menu
+
+- Pressing `START` during gameplay pauses simulation ticks cleanly (without unloading level/textures or loading `front`) and draws a centered beveled overlay over the frozen 3D frame:
+  - `RESUME GAME` (or `B` / `START`)
+  - `AUTOMAP`
+  - `SAVE GAME` (opens 5-slot save picker sub-overlay inside Pause; `A` writes compact mid-level state to chosen SRAM slot and displays `"SAVED SLOT N!"`; disabled in Anarchy or during exit sequence)
+  - `LOAD GAME` (opens 5-slot load picker sub-overlay inside Pause; `A` on an occupied slot reloads that level & restores its saved state immediately)
+  - `RESTART LEVEL`
+  - `MUSIC: ON / OFF` (auto-persists to SRAM)
+  - `SOUND FX: ON / OFF` (auto-persists to SRAM)
+  - `INVERT PITCH: YES / NO` (auto-persists to SRAM)
+  - `ABORT TO MENU` (unloads level/split, reloads `front` at Title/Menu)
+
+---
+
+## 3. Gameplay HUD Layout (320×240 logical coordinates)
+
+- **Center**: crisp green 4-bar crosshair reticle.
+- **Screen border flash**: red 3 px top/bottom flash on shield damage (`flash_ticks > 0`); gold 2 px top bar while invulnerable.
+- **Top-left**: `LVL<N> SCR:<score> H:<rescued>/<total> <4MB|8MB>`.
+- **Top-center (conditional)**:
+  - Flashing red `SELF-DESTRUCT: SS.T SEC` banner when reactor is destroyed.
+  - Green HUD status notification (`hud_msg`, 2.5 s duration) for pickups, keys, hostages, and door locks.
+- **Bottom-left**: Blue/Gold/Red key indicator badges (`B`/`G`/`R`), cyan/red Shield bar (`0..100+`).
+- **Bottom-center**: `P1 SH:<shields> EN:<energy> L:<lives>`.
+- **Bottom-right**: Active primary + secondary weapon readout (e.g. `LSR1Q CNC:3`, `VLC:100 HMG:4`), yellow Energy bar (`0..100+`).
+- **2P Split-Screen (`split` TLB unit)**: renders two stacked viewports (`y = 0..H/2`, `y = H/2..H`), each with its own `d64_render_hud_player_strip` (`P1` / `P2`).
