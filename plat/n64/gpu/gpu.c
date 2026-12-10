@@ -383,8 +383,8 @@ void d64_gpu_set_view(const d64_gpu_view_t *view)
 
     scale_x  = (int16_t)(vw * 8);
     scale_y  = (int16_t)(-(vh * 8));
-    guard_x  = (int16_t)(vw * 8);
-    guard_y  = (int16_t)(vh * 8);
+    guard_x  = (int16_t)((vw * 9) / 4);
+    guard_y  = (int16_t)((vh * 9) / 4);
     center_x = (int16_t)((vx * 2 + vw) * 2);
     center_y = (int16_t)((vy * 2 + vh) * 2);
 

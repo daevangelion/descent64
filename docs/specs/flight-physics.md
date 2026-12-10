@@ -76,3 +76,14 @@ Every 30 Hz tick performs **two 60 Hz physics half-steps** (`sub = 0..1`, `dt_su
 
 - Controls remain ergonomic center+right prong (`Stick` = Yaw/Pitch, `A/B` = Thrust/Rev, `C-Buttons` = 4-way Strafe, `Z` = Fire Primary / hold to charge Fusion, `R` = Fire Secondary, `D-Pad L/R` = Primary Weapon, `D-Pad U/D` = Secondary Weapon, `L` = Roll Left / tap with `B` = Flare, `START` = Pause / Automap).
 - `d64_game_predict_player()` executes the exact same 2-substep `step_ship_motion()` inertia + collision loop as `tick_player()`.
+
+### Monotonic Segment Containment (`track_segment`)
+Descent mines frequently contain slanted, beveled, or slightly non-planar 6-sided segments. Testing only whether `plane_dist_q14(pt->plane_n, pt->plane_d, pos) < 0` on the *first* portal can prematurely jump `seg` across an infinite slanted portal plane into an adjacent room that does not actually contain `pos`, or oscillate across a warped portal face, causing doorway/room visibility pop-out.
+
+- Define `seg_min_plane_dist(lvl, seg, pos)` as the minimum signed inward `plane_dist_q14()` across all portals (`s->portal_count`) and solid collision triangles (`s->coll_count`) of segment `seg` (non-negative when `pos` is strictly inside the convex segment, negative by penetration depth when outside).
+- On each hop (`0..3`) of `track_segment(lvl, seg, pos)`:
+  - Compute `cur_score = seg_min_plane_dist(lvl, seg, pos)`.
+  - Inspect every open portal (`!d64_door_blocks(gs, pt->door_idx)`) of `seg` whose `plane_dist_q14(pt->plane_n, pt->plane_d, pos) < 0`.
+  - Evaluate `nb_score = seg_min_plane_dist(lvl, pt->neighbor_seg, pos)` and pick the open neighbor with the **highest** `nb_score` that strictly improves on `cur_score` (`nb_score > cur_score`).
+  - Stop immediately when no open neighbor improves containment score.
+- Because `seg_min_plane_dist` strictly increases on every hop, `track_segment()` is guaranteed oscillation-free and never jumps prematurely across a slanted infinite portal plane into a segment the craft has not entered.

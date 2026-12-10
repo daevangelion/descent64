@@ -1079,6 +1079,164 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
     return ok;
 }
 
+/* Deterministic portal visibility check: close-proximity doorway (0.5u, 0.0u, oblique 2.0u)
+ * and multi-portal aperture expansion re-queueing. */
+static int vis_has_seg(const d64_vis_set_t *v, uint16_t seg)
+{
+    for (uint16_t i = 0u; i < v->count; ++i) {
+        if (v->list[i].seg == seg)
+            return 1;
+    }
+    return 0;
+}
+
+static int verify_portal_close_vis(const d64_level_view_t *lvl)
+{
+    int close_05_ok = 0, plane_00_ok = 0, oblique_20_ok = 0, multi_ok = 0;
+    uint16_t seg_a = 0xffffu, seg_b = 0xffffu;
+    const d64_portal_t *open_pt = NULL;
+    d64_gpu_viewport_t vp = { 0, 0, 320, 240 };
+    d64_vis_set_t vis;
+
+    d64_game_start(lvl, 1u, 1u, 0u);
+    const d64_game_state_t *gs = d64_game_state();
+
+    /* Locate an open portal starting from spawn_seg (or any valid segment). */
+    for (uint32_t pass = 0u; pass < 2u && !open_pt; ++pass) {
+        uint16_t start = (pass == 0u && lvl->hdr->spawn_seg < lvl->hdr->nsegs) ? lvl->hdr->spawn_seg : 0u;
+        uint16_t end   = (pass == 0u && lvl->hdr->spawn_seg < lvl->hdr->nsegs) ? (uint16_t)(start + 1u) : lvl->hdr->nsegs;
+        for (uint16_t s = start; s < end && !open_pt; ++s) {
+            const d64_seg_t *seg = &lvl->segs[s];
+            for (uint16_t i = 0u; i < seg->portal_count; ++i) {
+                const d64_portal_t *pt = &lvl->portals[seg->portal_first + i];
+                if (pt->neighbor_seg < lvl->hdr->nsegs &&
+                    pt->neighbor_seg != s &&
+                    !d64_door_blocks_vis(gs, pt->door_idx)) {
+                    seg_a = s;
+                    seg_b = pt->neighbor_seg;
+                    open_pt = pt;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (open_pt) {
+        d64_ship_t cam;
+        d64_vec3 ctr = {
+            D64_I2F((int32_t)(open_pt->verts[0][0] + open_pt->verts[1][0] +
+                              open_pt->verts[2][0] + open_pt->verts[3][0]) / 4),
+            D64_I2F((int32_t)(open_pt->verts[0][1] + open_pt->verts[1][1] +
+                              open_pt->verts[2][1] + open_pt->verts[3][1]) / 4),
+            D64_I2F((int32_t)(open_pt->verts[0][2] + open_pt->verts[1][2] +
+                              open_pt->verts[2][2] + open_pt->verts[3][2]) / 4)
+        };
+        d64_vec3 n_in = {
+            (d64_fix)open_pt->plane_n[0] << 2,
+            (d64_fix)open_pt->plane_n[1] << 2,
+            (d64_fix)open_pt->plane_n[2] << 2
+        };
+        d64_vec3 fwd = { -n_in.x, -n_in.y, -n_in.z };
+
+        memset(&cam, 0, sizeof(cam));
+        cam.seg = seg_a;
+
+        /* 1. Directly in front of portal at 0.5 u (inside old 1.0 u cull zone). */
+        cam.pos.x = ctr.x + (n_in.x >> 1);
+        cam.pos.y = ctr.y + (n_in.y >> 1);
+        cam.pos.z = ctr.z + (n_in.z >> 1);
+        d64_mat3_from_fwd(&cam.orient, fwd);
+        d64_portal_walk(lvl, gs, &cam, &vp, &vis);
+        close_05_ok = vis_has_seg(&vis, seg_a) && vis_has_seg(&vis, seg_b);
+
+        /* 2. Right on the doorway plane (0.0 u). */
+        cam.pos = ctr;
+        d64_mat3_from_fwd(&cam.orient, fwd);
+        d64_portal_walk(lvl, gs, &cam, &vp, &vis);
+        plane_00_ok = vis_has_seg(&vis, seg_a) && vis_has_seg(&vis, seg_b);
+
+        /* 3. Oblique pitch/yaw/roll at 2.0 u in front of doorway. */
+        cam.pos.x = ctr.x + (n_in.x << 1);
+        cam.pos.y = ctr.y + (n_in.y << 1);
+        cam.pos.z = ctr.z + (n_in.z << 1);
+        d64_mat3_from_fwd(&cam.orient, fwd);
+        d64_mat3_rotate_local(&cam.orient, 4096, 5461, 2048);
+        d64_portal_walk(lvl, gs, &cam, &vp, &vis);
+        oblique_20_ok = vis_has_seg(&vis, seg_a) && vis_has_seg(&vis, seg_b);
+    }
+
+    /* 4. Multi-portal aperture expansion: S0 -> S1 (narrow left sliver) -> S2 -> S3 (right-of-center)
+     *    and S0 -> S4 (wide central door) -> S2. S3 is only reachable when S2 re-queues on expansion. */
+    {
+        d64_lvl_hdr_t mh;
+        d64_seg_t msegs[5];
+        d64_portal_t mpts[5];
+        d64_level_view_t mlvl;
+        d64_ship_t mcam;
+
+        memset(&mh, 0, sizeof(mh));
+        memset(msegs, 0, sizeof(msegs));
+        memset(mpts, 0, sizeof(mpts));
+        memset(&mlvl, 0, sizeof(mlvl));
+        memset(&mcam, 0, sizeof(mcam));
+
+        mh.nsegs = 5u;
+        mh.nportals = 5u;
+        msegs[0].portal_first = 0u; msegs[0].portal_count = 2u; /* -> 1 (narrow), -> 4 (wide) */
+        msegs[1].portal_first = 2u; msegs[1].portal_count = 1u; /* -> 2 */
+        msegs[2].portal_first = 4u; msegs[2].portal_count = 1u; /* -> 3 (disjoint from narrow) */
+        msegs[3].portal_first = 0u; msegs[3].portal_count = 0u;
+        msegs[4].portal_first = 3u; msegs[4].portal_count = 1u; /* -> 2 */
+
+        /* Portal 0: S0 -> S1 narrow left sliver (x in [-6,-5], z=10 -> sx ~ [29,58]). */
+        mpts[0].neighbor_seg = 1u; mpts[0].door_idx = 0xffu;
+        mpts[0].verts[0][0] = -6; mpts[0].verts[0][1] = -5; mpts[0].verts[0][2] = 10;
+        mpts[0].verts[1][0] = -5; mpts[0].verts[1][1] = -5; mpts[0].verts[1][2] = 10;
+        mpts[0].verts[2][0] = -5; mpts[0].verts[2][1] =  5; mpts[0].verts[2][2] = 10;
+        mpts[0].verts[3][0] = -6; mpts[0].verts[3][1] =  5; mpts[0].verts[3][2] = 10;
+
+        /* Portal 1: S0 -> S4 wide central door (x in [-5,6], z=10 -> sx ~ [50,291]). */
+        mpts[1].neighbor_seg = 4u; mpts[1].door_idx = 0xffu;
+        mpts[1].verts[0][0] = -5; mpts[1].verts[0][1] = -6; mpts[1].verts[0][2] = 10;
+        mpts[1].verts[1][0] =  6; mpts[1].verts[1][1] = -6; mpts[1].verts[1][2] = 10;
+        mpts[1].verts[2][0] =  6; mpts[1].verts[2][1] =  6; mpts[1].verts[2][2] = 10;
+        mpts[1].verts[3][0] = -5; mpts[1].verts[3][1] =  6; mpts[1].verts[3][2] = 10;
+
+        /* Portal 2: S1 -> S2 wide opening at z=20. */
+        mpts[2].neighbor_seg = 2u; mpts[2].door_idx = 0xffu;
+        mpts[2].verts[0][0] = -12; mpts[2].verts[0][1] = -12; mpts[2].verts[0][2] = 20;
+        mpts[2].verts[1][0] =  12; mpts[2].verts[1][1] = -12; mpts[2].verts[1][2] = 20;
+        mpts[2].verts[2][0] =  12; mpts[2].verts[2][1] =  12; mpts[2].verts[2][2] = 20;
+        mpts[2].verts[3][0] = -12; mpts[2].verts[3][1] =  12; mpts[2].verts[3][2] = 20;
+
+        /* Portal 3: S4 -> S2 wide opening at z=20. */
+        mpts[3] = mpts[2];
+
+        /* Portal 4: S2 -> S3 right-of-center doorway (x in [2,5], z=30 -> sx ~ [170,199]). */
+        mpts[4].neighbor_seg = 3u; mpts[4].door_idx = 0xffu;
+        mpts[4].verts[0][0] = 2; mpts[4].verts[0][1] = -4; mpts[4].verts[0][2] = 30;
+        mpts[4].verts[1][0] = 5; mpts[4].verts[1][1] = -4; mpts[4].verts[1][2] = 30;
+        mpts[4].verts[2][0] = 5; mpts[4].verts[2][1] =  4; mpts[4].verts[2][2] = 30;
+        mpts[4].verts[3][0] = 2; mpts[4].verts[3][1] =  4; mpts[4].verts[3][2] = 30;
+
+        mlvl.loaded = 1;
+        mlvl.hdr = &mh;
+        mlvl.segs = msegs;
+        mlvl.portals = mpts;
+
+        mcam.seg = 0u;
+        d64_mat3_identity(&mcam.orient);
+        d64_portal_walk(&mlvl, NULL, &mcam, &vp, &vis);
+        multi_ok = vis_has_seg(&vis, 0u) && vis_has_seg(&vis, 2u) && vis_has_seg(&vis, 3u);
+    }
+
+    int ok = close_05_ok && plane_00_ok && oblique_20_ok && multi_ok;
+    log_printf("selftest-portal: %s (seg=%u->%u d05=%d d00=%d obl20=%d multi_expand=%d)\n",
+               ok ? "PASS" : "FAIL", (unsigned)seg_a, (unsigned)seg_b,
+               close_05_ok, plane_00_ok, oblique_20_ok, multi_ok);
+    return ok;
+}
+
 static void run_selftest(void)
 {
     /* 1. Verify `test` TLB code unit load -> call -> unload. */
@@ -1175,6 +1333,7 @@ static void run_selftest(void)
     play_level_music(0u);
     const d64_level_view_t *lvl = d64_res_level();
     int walls_ok  = verify_l1_fans_and_grills(lvl);
+    int portal_ok = verify_portal_close_vis(lvl);
     int parity_ok = verify_pass2_parity(lvl);
     int pass3_ok   = verify_pass3_parity(lvl);
     int passb_ok   = verify_passb_debris_and_drops(lvl);
@@ -1332,7 +1491,7 @@ static void run_selftest(void)
     code_log();
     d64_music_report();
 
-    int pass = midi_ok && demo_ok && walls_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
+    int pass = midi_ok && demo_ok && walls_ok && portal_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
                (st.gpu.triangles >= 12u) && (gs->players[0].shots_fired >= 1u);
     log_printf("SELFTEST %s hash=%08lx mode=%s\n",
                pass ? "PASS" : "FAIL", (unsigned long)hash_1p,

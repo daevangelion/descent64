@@ -181,3 +181,41 @@ Every level 1–7 is verified by `verify_demo_levels_completable()` in both host
 | 5 | Venus Nickel-Iron Mine | `$S9` (`venus01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
 | 6 | Mercury Solar Lab | `$S11` (`merc01.pcx`) | Blue, Gold, Red | Destroy Reactor -> Exit Tunnel |
 | 7 | Mercury Core | `$S12` (`merc01.pcx`) | Blue, Gold, Red | Destroy Boss / Reactor -> Exit -> Demo Ending (`ending.txb`) |
+
+---
+
+## 7. Portal Visibility & RSP Top-Edge Texture Stability Contract
+
+### 7.1 Portal Visibility Walk (`engine/render/portal.c`, `engine/render/render.h`)
+The portal visibility walk must **never** pop close doors or adjacent rooms black when the player craft is near, grazing, pitching/rolling beside, or flying through a doorway, nor when a room is reachable through multiple portals:
+
+1. **Visible-segment & depth budget (`engine/render/render.h`, `engine/render/portal.c`)**:
+   - `D64_VIS_MAX_SEGS = 128u` (doubled from `64u` so large multi-segment mine rooms/hubs in Levels 1–7 never drop visible segments).
+   - Maximum portal BFS depth = `16u` (up from `12u`), with a bounded total node-expansion budget (`expansions < 256u`) so worst-case CPU cost remains strictly bounded.
+2. **Close-proximity & near-plane portal cutoff (`project_portal_rect`)**:
+   - Near-plane straddle threshold = `2 * D64_FIX_ONE` (`2.0` world units, safely wider than `view.near = 1.5 u`).
+   - Count `in_front` (corners with `cz[i] > 2 * D64_FIX_ONE`) and record `max_cz`.
+   - When `in_front == 0` (all 4 portal corners have `cz <= 2.0 u`):
+     - At `depth == 0` (immediate portals of `cam->seg`): if `max_cz > -4 * D64_FIX_ONE` (camera is within `4.0 u` of the doorway — straddling, grazing, backing near a door, or offset by camera shake), **conservatively open the full viewport** (`return 1`); otherwise cull (`return 0`).
+     - At `depth >= 1`: if `max_cz > 0` (at least one corner is strictly in front of the eye, `0 < cz <= 2.0 u`), **conservatively open the full viewport** (`return 1`); otherwise cull (`return 0`).
+   - When `0 < in_front < 4` (portal straddles the `2.0 u` near threshold): conservatively open the full viewport (`return 1`).
+   - When `in_front == 4`: project all 4 corners using the exact renderer focal ratios matching `view.focal_x = 213`, `view.focal_y = 213` on `320×240` (`half_w * 213 / 160` for X, `half_h * 213 / 120` for Y) and expand the projected screen rectangle by a **conservative `4` pixel guard pad** (`minx -= 4; miny -= 4; maxx += 4; maxy += 4`) before clamping to `vp`.
+3. **Aperture-expansion re-queuing (multi-portal room hubs)**:
+   - Maintain a ring queue of visible-list indices (`queue[256]`), per-entry `best_depth[D64_VIS_MAX_SEGS]`, and per-entry `queued[D64_VIS_MAX_SEGS]`.
+   - When an already-seen segment `neighbor` (`idx != 0xffffu`) is reached again through another portal whose clipped aperture strictly expands `out->list[idx]` (`px0 < x0 || py0 < y0 || px1 > x1 || py1 > y1`) or improves `best_depth[idx]`, union the aperture into `out->list[idx]`, update `best_depth[idx]`, and **re-enqueue `idx`** (if `!queued[idx]`).
+   - When popping `idx`, clear `queued[idx] = 0` and expand using the latest unioned `out->list[idx]` and `best_depth[idx]`. This guarantees that a room discovered first through a narrow side sliver and later through a wide central doorway propagates the wide aperture to all doors and rooms behind it.
+4. **Selftest verification (`engine/core/app.c`)**:
+   - Add a deterministic `verify_portal_close_vis(lvl)` check in the selftest suite: place the camera on Level 1 inside a segment with an open portal, test directly in front of the portal at `0.5 u` (inside the old `1.0 u` cull zone), at `2.0 u` pitching/yawing obliquely, and right on the doorway plane (`0.0 u`), asserting that BOTH sides of the doorway (`cam->seg` and `neighbor_seg`) remain present in `d64_portal_walk()` with zero black pop-out.
+
+### 7.2 RSP Guard-Band Tightening & Top-of-Screen Texture Stability (`plat/n64/gpu/rsp_d3gpu.S`, `plat/n64/gpu/gpu.c`)
+Because the N64 RDP edge walker always rasterizes triangles top-to-bottom starting from `YH` (the top vertex `y1`):
+- A wide `±4w` clip guard band lets ceiling and upper-wall triangles keep `YH` at `-360 px` (`320×240`) or `-600 px` (`640×400`), forcing the RDP to step `DsDe/DtDe/DwDe` across 360–600 invisible off-screen scanlines while normalizing `1/W` to `min_W` at the off-screen top vertex and magnifying `1/NZ` reciprocal quantization into `~0.4–0.5` texel frame-to-frame judder toward the top of the screen during camera motion.
+- **Required fix**:
+  1. Tighten the RSP side guard planes in `SS2_ClipDist` (`plat/n64/gpu/rsp_d3gpu.S`) from `±4w` (`w/4 ± x/16`) to **`±9/8 * w` (`±1.125w`)**:
+     - Compute `t2 = (w >> 2) + ((w >> 2) >> 3)` (`9w / 32`, overflow-free for all 32-bit `w`), `t0 = (x_or_y >> 2)` (`8 * coord / 32`), and `t2 ± t0`.
+  2. Match `vGUARD` in `d64_gpu_set_view()` (`plat/n64/gpu/gpu.c`) to **`±1.125w`** exactly:
+     - `guard_x = (int16_t)((vw * 9) / 4);` (`720` on `320×240`, `1440` on `640×240` / `640×400` — exact integers on all N64 viewports, giving a `15–25 px` margin outside the viewport so clipped edges never crack inside the screen border while capping off-screen `YH` to `-15..-25 px`).
+     - `guard_y = (int16_t)((vh * 9) / 4);` (`540` on `320×240`, `900` on `640×400`, `270`/`450` on split-screen).
+     - Update `SS2GPU_GUARD_X` / `SS2GPU_GUARD_Y` documentation constants in `plat/n64/gpu/rsp_d3gpu.h` (`720` / `540`).
+  3. Round interpolated texture coordinates (`SLOT_ST`) to **nearest `1/32` texel** in `SS2_ClipIntersect` (`plat/n64/gpu/rsp_d3gpu.S`) by seeding the fractional low halves of lanes 4–5 (`$v02.e4/.e5` and `$v04.e4/.e5`) with `0x8000` before `vmudl/vmadm/vmadl/vmadm`, eliminating downward truncation bias on clipped ceiling/wall vertices.
+  4. Verify `CLIP_TEMPS` (`12`, sufficient for 6 convex planes × 2 cuts; may increase to `14` if DMEM budget allows) and confirm zero clipping drops, zero edge seams, and clean 4 MiB / 8 MiB `ares` selftest PASS + crisp screenshots.

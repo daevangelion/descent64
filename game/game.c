@@ -107,6 +107,32 @@ static int32_t plane_dist_q14(const int16_t n[3], int32_t d, d64_vec3 pos)
     return (int32_t)(dot >> 16) - d;
 }
 
+static int32_t seg_min_plane_dist(const d64_level_view_t *lvl, uint16_t seg, d64_vec3 pos)
+{
+    const d64_seg_t *s = &lvl->segs[seg];
+    int32_t min_d = INT32_MAX;
+    uint16_t i;
+    int any = 0;
+
+    for (i = 0u; i < s->portal_count; ++i) {
+        const d64_portal_t *pt = &lvl->portals[s->portal_first + i];
+        int32_t d = plane_dist_q14(pt->plane_n, pt->plane_d, pos);
+        if (!any || d < min_d) {
+            min_d = d;
+            any = 1;
+        }
+    }
+    for (i = 0u; i < s->coll_count; ++i) {
+        const d64_coll_tri_t *ct = &lvl->coll[s->coll_first + i];
+        int32_t d = plane_dist_q14(ct->n, ct->d, pos);
+        if (!any || d < min_d) {
+            min_d = d;
+            any = 1;
+        }
+    }
+    return any ? min_d : INT32_MIN;
+}
+
 static uint16_t track_segment(const d64_level_view_t *lvl, uint16_t seg, d64_vec3 pos)
 {
     int hop;
@@ -115,22 +141,28 @@ static uint16_t track_segment(const d64_level_view_t *lvl, uint16_t seg, d64_vec
 
     for (hop = 0; hop < 4; ++hop) {
         const d64_seg_t *s = &lvl->segs[seg];
-        int moved = 0;
+        int32_t cur_score = seg_min_plane_dist(lvl, seg, pos);
+        int32_t best_score = cur_score;
+        uint16_t best_seg = seg;
         uint16_t i;
-        for (i = 0; i < s->portal_count; ++i) {
+
+        for (i = 0u; i < s->portal_count; ++i) {
             const d64_portal_t *pt = &lvl->portals[s->portal_first + i];
-            int32_t dist;
-            if (d64_door_blocks(gs, pt->door_idx))
+            int32_t dist, nb_score;
+            if (d64_door_blocks(gs, pt->door_idx) || pt->neighbor_seg >= lvl->hdr->nsegs)
                 continue;
             dist = plane_dist_q14(pt->plane_n, pt->plane_d, pos);
-            if (dist < 0 && pt->neighbor_seg < lvl->hdr->nsegs) {
-                seg = pt->neighbor_seg;
-                moved = 1;
-                break;
+            if (dist >= 0)
+                continue;
+            nb_score = seg_min_plane_dist(lvl, pt->neighbor_seg, pos);
+            if (nb_score > best_score) {
+                best_score = nb_score;
+                best_seg = pt->neighbor_seg;
             }
         }
-        if (!moved)
+        if (best_seg == seg)
             break;
+        seg = best_seg;
     }
     return seg;
 }

@@ -7,7 +7,7 @@
 #include "d64/gpu.h"
 #include "d64/res.h"
 
-#define D64_VIS_MAX_SEGS 64u
+#define D64_VIS_MAX_SEGS 128u
 
 typedef struct {
     uint16_t seg;

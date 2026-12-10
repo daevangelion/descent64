@@ -52,8 +52,8 @@
 #define SS2GPU_CULL_BACK 1
 #define SS2GPU_CULL_NONE 2
 
-#define SS2GPU_GUARD_X 2560
-#define SS2GPU_GUARD_Y 1920
+#define SS2GPU_GUARD_X 720
+#define SS2GPU_GUARD_Y 540
 #define SS2GPU_Z_FAR   0x7FFF0000
 
 #endif

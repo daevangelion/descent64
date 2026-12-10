@@ -644,7 +644,7 @@ ss2_clip_done:
     # SS2_ClipDist: a vertex against the plane t9.
     #   a0: slot    t9: plane bit
     # Returns t0 = the distance (positive inside; clip units, s15.16, >> 2
-    # for near and far, w/4 +- x/16 or y/16 for the guard planes at 4 w),
+    # for near and far, 9w/32 +- x/4 or y/4 for the guard planes at 9/8 w),
     # t1 = 1 when the vertex is outside. Clobbers t2-t4.
     #############################################################
     .func SS2_ClipDist
@@ -667,6 +667,8 @@ ss2_dist_far:
     b ss2_dist_done
     subu t0, t0, t2                 # far - w
 ss2_dist_side:
+    sra t3, t2, 3                   # (w >> 2) >> 3
+    addu t2, t2, t3                 # 9w / 32
     andi t3, t9, PLANE_TOP|PLANE_BOTTOM
     sltu t3, zero, t3
     sll t3, 1
@@ -675,12 +677,12 @@ ss2_dist_side:
     lhu t4, SLOT_CLIPF(t3)
     sll t0, 16
     or t0, t4
-    sra t0, 4
+    sra t0, 2                       # coord >> 2 (8 * coord / 32)
     andi t3, t9, PLANE_TOP|PLANE_RIGHT
     beqz t3, 1f
     nop
     subu t0, zero, t0
-1:  addu t0, t2, t0                 # w/4 + x/16 (left, bottom) or - (right, top)
+1:  addu t0, t2, t0                 # 9w/32 + coord/4 (left, bottom) or - (right, top)
 ss2_dist_done:
     sltiu t3, a0, %lo(SS2_CLIP_TEMP)
     beqz t3, 2f
@@ -727,6 +729,10 @@ SS2_ClipIntersect:
     mtc2 t5, vT0.e1                 # 65536 - q
     vxor $v02, $v02, $v02
     vxor $v04, $v04, $v04
+    # Seed ST fractional halves (lanes 4-5) with 0x8000 so interpolated s10.5 rounds to nearest.
+    li t0, %lo(SS2_K_OFFF)
+    llv $v02.e4, 0,t0
+    llv $v04.e4, 0,t0
     # x, y, w, w/64 (s15.16) and s, t (as integers) of the two ends.
     ldv $v01.e0, SLOT_CLIPI,a0
     llv $v01.e4, SLOT_ST,a0
