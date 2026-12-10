@@ -14,6 +14,8 @@
 #include "engine/core/fmt.h"
 #include "engine/core/log.h"
 #include "engine/core/sys.h"
+#include "engine/snd/music.h"
+#include "engine/snd/sd_music.h"
 
 static uint8_t *host_rdram;
 static uint8_t *host_pak;
@@ -299,13 +301,20 @@ int sys_code_context_ok(void) { return 1; }
 void sys_snd_init(const uint8_t *base, const d64_sfx_hdr_t *hdr)
 {
     (void)base; (void)hdr;
+    sys_sd_music_init();
 }
 void sys_snd_play_3d(unsigned sfx_id, uint8_t vol, int8_t pan)
 {
     (void)sfx_id; (void)vol; (void)pan;
 }
 void sys_snd_play(unsigned sfx_id) { sys_snd_play_3d(sfx_id, 255u, 0); }
-void sys_snd_frame(void) { }
+void sys_snd_frame(void)
+{
+    if (d64_music_sd_active()) {
+        int16_t pcm[64 * 2];
+        (void)d64_music_sd_mix(pcm, 64u);
+    }
+}
 
 int sys_save_init(void)
 {

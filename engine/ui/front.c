@@ -24,6 +24,76 @@ static const char *k_demo_names[7] = {
     "MERCURY CORE"
 };
 
+static const char *k_d1_secret_names[3] = {
+    "ASTEROID SECRET BASE",
+    "ASTEROID MILITARY DEPOT",
+    "ASTEROID FORTRESS"
+};
+
+static const char *k_d2_names[24] = {
+    "AHAYWEH GATE",
+    "TURNABOUT BORE",
+    "WENL MINE",
+    "ROBBY STATION",
+    "SEASPRING GORGE",
+    "THE WELL",
+    "CORALBANK QUARRY",
+    "RIVERBED MINE",
+    "FIREWALKER MINE",
+    "LAVAFALLS EXTRACTION",
+    "COALBANK SHAFT",
+    "MAGNACORE STATION",
+    "SLEETSTONE TUNNELS",
+    "ARCTICON CORRIDOR",
+    "ICEHAMMER CAVERNS",
+    "TERRAFROST CATACOMBS",
+    "Y'TOR III",
+    "DREC'NILBIE K'LUH",
+    "NEP-HILIM S'CRUB",
+    "GYTOWT STATION",
+    "N'NERI RING",
+    "KWOD A'RIOR",
+    "IWIHML",
+    "TYCHO BRAHE"
+};
+
+static const char *k_d2_secret_names[6] = {
+    "SEGMENT CITY",
+    "HURDLE CHASE",
+    "MEPHISTO HARDCORE",
+    "GALACIA CAVERNS",
+    "ASCENT LEVEL 1",
+    "CHAIN REACTION"
+};
+
+static uint32_t front_main_level_count(void)
+{
+    const d64_manifest_hdr_t *mf = d64_res_manifest();
+    uint32_t total = mf->level_count ? mf->level_count : 1u;
+    uint32_t main_cnt = mf->main_level_count ? (uint32_t)mf->main_level_count : total;
+    if (main_cnt > total)
+        main_cnt = total;
+    return main_cnt;
+}
+
+static const char *front_level_name(uint32_t lvl_idx)
+{
+    const d64_manifest_hdr_t *mf = d64_res_manifest();
+    uint32_t main_cnt = front_main_level_count();
+    if (mf->flags & D64_GAME_FLAG_D2) {
+        if (lvl_idx < main_cnt && lvl_idx < 24u)
+            return k_d2_names[lvl_idx];
+        if (lvl_idx >= main_cnt && (lvl_idx - main_cnt) < 6u)
+            return k_d2_secret_names[lvl_idx - main_cnt];
+    } else {
+        if (lvl_idx < main_cnt && lvl_idx < 7u)
+            return k_demo_names[lvl_idx];
+        if (lvl_idx >= main_cnt && (lvl_idx - main_cnt) < 3u)
+            return k_d1_secret_names[lvl_idx - main_cnt];
+    }
+    return NULL;
+}
+
 static const char k_callsign_chars[39] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ";
 
 static void ensure_backdrop(uint8_t ui_idx)
@@ -182,6 +252,7 @@ static void front_init(void)
     g_front.difficulty = (ap && ap->difficulty <= 4u) ? ap->difficulty : 1u;
     g_front.players = 1u;
     g_front.load_slot = -1;
+    g_front.secret_return_level = 0xffu;
     g_front.display_mode = (uint8_t)sys_display_mode();
     g_front.loaded_ui = 0xffu;
     g_front.brf_ver = 1u;
@@ -521,16 +592,72 @@ static uint32_t front_update(void)
 
     if (g_front.screen == D64_FRONT_TALLY) {
         if (pressed & (D64_BTN_A | D64_BTN_START)) {
+            const d64_manifest_hdr_t *mf = d64_res_manifest();
+            uint32_t main_cnt = front_main_level_count();
+            uint32_t cur_li = (uint32_t)g_front.tally.level_index;
+            int is_d2 = (mf->flags & D64_GAME_FLAG_D2) != 0u;
+            int routed_secret = 0;
+
             g_front.load_slot = -1;
-            if (g_front.tally.level_index == 6u ||
-                (uint32_t)g_front.tally.level_index + 1u >= max_lvl) {
+
+            /* 1. Main level completed via secret exit -> load matching secret level. */
+            if (g_front.tally_secret_exit && cur_li < main_cnt) {
+                for (uint32_t s = 0u; s < (uint32_t)mf->secret_count && s < 6u; ++s) {
+                    if ((uint32_t)mf->secret_entry_lvl[s] == cur_li &&
+                        main_cnt + s < max_lvl) {
+                        g_front.level_index = (uint8_t)(main_cnt + s);
+                        g_front.carry_players = 1u;
+                        g_front.tally_secret_exit = 0u;
+                        routed_secret = 1;
+                        enter_next_briefing();
+                        if (g_front.screen == D64_FRONT_LAUNCH)
+                            return 1u;
+                        break;
+                    }
+                }
+            }
+            if (routed_secret)
+                return 0u;
+
+            /* 2. Secret level completed -> return/advance to main campaign per D1/D2 rules. */
+            if (cur_li >= main_cnt) {
+                uint32_t s = cur_li - main_cnt;
+                uint32_t entry_lvl = (s < 6u && (uint32_t)mf->secret_entry_lvl[s] < main_cnt)
+                                         ? (uint32_t)mf->secret_entry_lvl[s] : 0u;
+                uint32_t ret_lvl = ((uint32_t)g_front.secret_return_level < main_cnt)
+                                       ? (uint32_t)g_front.secret_return_level : entry_lvl;
+                uint32_t next_lvl = is_d2
+                                        ? (g_front.secret_return_reactor ? (ret_lvl + 1u) : ret_lvl)
+                                        : (entry_lvl + 1u);
+                g_front.secret_return_level = 0xffu;
+                g_front.secret_return_reactor = 0u;
+                g_front.tally_secret_exit = 0u;
+                if (next_lvl >= main_cnt) {
+                    if (open_briefing_range(D64_BRF_CAT_ENDING, D64_BRF_CAT_ENDING, D64_FRONT_MENU)) {
+                        ensure_music(5u, "ENDGAME");
+                    } else {
+                        g_front.screen = D64_FRONT_MENU;
+                    }
+                } else {
+                    g_front.level_index = (uint8_t)next_lvl;
+                    g_front.carry_players = 1u;
+                    enter_next_briefing();
+                    if (g_front.screen == D64_FRONT_LAUNCH)
+                        return 1u;
+                }
+                return 0u;
+            }
+
+            /* 3. Final main campaign level completed -> victory / ending. */
+            g_front.tally_secret_exit = 0u;
+            if (cur_li + 1u >= main_cnt) {
                 if (open_briefing_range(D64_BRF_CAT_ENDING, D64_BRF_CAT_ENDING, D64_FRONT_MENU)) {
                     ensure_music(5u, "ENDGAME");
                 } else {
                     g_front.screen = D64_FRONT_MENU;
                 }
             } else {
-                g_front.level_index = (uint8_t)(g_front.tally.level_index + 1u);
+                g_front.level_index = (uint8_t)(cur_li + 1u);
                 g_front.carry_players = 1u;
                 enter_next_briefing();
                 if (g_front.screen == D64_FRONT_LAUNCH)
@@ -738,12 +865,22 @@ static void front_draw(void)
         d64_snprintf(row_buf, sizeof(row_buf), "< %s >", mp_names[g_front.mp_mode % 3u]);
         d64_font_draw_centered(160, 112, 1, g_front.menu_cursor == 3 ? sel_col : unsel_col, row_buf);
 
-        if (g_front.level_index < 7u) {
-            d64_snprintf(row_buf, sizeof(row_buf), "< L%u: %s >",
-                         (unsigned)(g_front.level_index + 1u), k_demo_names[g_front.level_index]);
-        } else {
-            d64_snprintf(row_buf, sizeof(row_buf), "< LEVEL %u/%lu >",
-                         (unsigned)(g_front.level_index + 1u), (unsigned long)d64_res_manifest()->level_count);
+        {
+            uint32_t main_cnt = front_main_level_count();
+            const char *lname = front_level_name(g_front.level_index);
+            if ((uint32_t)g_front.level_index >= main_cnt) {
+                unsigned snum = (unsigned)((uint32_t)g_front.level_index - main_cnt + 1u);
+                if (lname)
+                    d64_snprintf(row_buf, sizeof(row_buf), "< S%u: %s >", snum, lname);
+                else
+                    d64_snprintf(row_buf, sizeof(row_buf), "< SECRET %u >", snum);
+            } else if (lname) {
+                d64_snprintf(row_buf, sizeof(row_buf), "< L%u: %s >",
+                             (unsigned)(g_front.level_index + 1u), lname);
+            } else {
+                d64_snprintf(row_buf, sizeof(row_buf), "< LEVEL %u/%lu >",
+                             (unsigned)(g_front.level_index + 1u), (unsigned long)main_cnt);
+            }
         }
         d64_font_draw_centered(160, 128, 1, g_front.menu_cursor == 4 ? sel_col : unsel_col, row_buf);
 
@@ -861,7 +998,9 @@ static void front_draw(void)
 
         d64_snprintf(row_buf, sizeof(row_buf),
                      g_front.sub_cursor == 1 ? "< MUSIC: %s >" : "MUSIC: %s",
-                     g_d64_opts.music_on ? "ON (GM MIDI)" : "OFF");
+                     g_d64_opts.music_on
+                         ? (d64_music_sd_active() ? "ON (SD WAV)" : "ON (GM MIDI)")
+                         : "OFF");
         d64_font_draw_centered(160, 110, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
 
         d64_snprintf(row_buf, sizeof(row_buf),
@@ -893,11 +1032,18 @@ static void front_draw(void)
     } else if (g_front.screen == D64_FRONT_TALLY) {
         const d64_tally_t *t = &g_front.tally;
         uint32_t secs = t->ticks / D64_TICK_HZ;
+        uint32_t main_cnt = front_main_level_count();
+        const char *lname = front_level_name(t->level_index);
         draw_slim_frame(28, 30, 264, 178, 0xff41u);
-        d64_snprintf(row_buf, sizeof(row_buf), "LEVEL %u COMPLETED!", (unsigned)(t->level_index + 1u));
+        if ((uint32_t)t->level_index >= main_cnt) {
+            d64_snprintf(row_buf, sizeof(row_buf), "SECRET LEVEL %u COMPLETED!",
+                         (unsigned)((uint32_t)t->level_index - main_cnt + 1u));
+        } else {
+            d64_snprintf(row_buf, sizeof(row_buf), "LEVEL %u COMPLETED!", (unsigned)(t->level_index + 1u));
+        }
         d64_font_draw_centered(160, 40, 1, 0xffe1u, row_buf);
-        if (t->level_index < 7u)
-            d64_font_draw_centered(160, 54, 1, 0x07ffu, k_demo_names[t->level_index]);
+        if (lname)
+            d64_font_draw_centered(160, 54, 1, 0x07ffu, lname);
         d64_gpu_2d_fill(54, 66, 212, 1, 0x7bdfu);
         d64_snprintf(row_buf, sizeof(row_buf), "MISSION TIME:    %lu:%02lu",
                      (unsigned long)(secs / 60u), (unsigned long)(secs % 60u));
@@ -921,7 +1067,8 @@ static void front_draw(void)
         } else {
             d64_font_draw_centered(160, 156, 1, 0x2fe9u, "PROGRESS SAVED");
         }
-        d64_font_draw_centered(160, 184, 1, sel_col, "PRESS A FOR NEXT LEVEL");
+        d64_font_draw_centered(160, 184, 1, sel_col,
+                               g_front.tally_secret_exit ? "PRESS A FOR SECRET LEVEL" : "PRESS A FOR NEXT LEVEL");
     } else if (g_front.screen == D64_FRONT_GAMEOVER) {
         draw_slim_frame(72, 70, 176, 98, 0xf801u);
         d64_font_draw_centered(160, 82, 1, 0xf801u, "MISSION FAILED");

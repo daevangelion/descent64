@@ -138,14 +138,14 @@ static void pack_roster_record(uint8_t dst[D64_SAVE_ROSTER_SIZE])
         b[32] = p->carry_valid ? 1u : 0u;
         b[33] = p->carry_level;
         b[34] = p->lives;
-        b[35] = p->primary_mask;
+        b[35] = (uint8_t)(p->primary_mask & 0xffu);
         b[36] = p->laser_level;
         b[37] = p->quad_lasers;
         b[38] = p->weapon;
         b[39] = p->sec_weapon;
-        for (unsigned s = 0u; s < D64_SEC_COUNT; ++s)
+        for (unsigned s = 0u; s < D64_SEC_D1_COUNT; ++s)
             b[40u + s] = p->sec_ammo[s];
-        b[45] = 0u;
+        b[45] = (uint8_t)((p->primary_mask >> 8) & 0xffu);
         put_be16(b + 46, p->vulcan_ammo);
         put_be16(b + 48, (uint16_t)p->shields);
         put_be16(b + 50, (uint16_t)p->energy);
@@ -155,6 +155,9 @@ static void pack_roster_record(uint8_t dst[D64_SAVE_ROSTER_SIZE])
             put_be16(b + 56u + l * 2u, p->best_score_x100[l]);
             put_be16(b + 110u + l * 2u, p->best_time_sec[l]);
         }
+        for (unsigned s = D64_SEC_D1_COUNT; s < D64_SEC_COUNT; ++s)
+            b[164u + (s - D64_SEC_D1_COUNT)] = p->sec_ammo[s];
+        b[169] = p->d2_flags;
     }
 
     crc = d64_crc32(0u, dst, D64_SAVE_ROSTER_SIZE - 4u);
@@ -217,13 +220,16 @@ static void unpack_roster_record(const uint8_t src[D64_SAVE_ROSTER_SIZE])
         p->carry_valid  = b[32] ? 1u : 0u;
         p->carry_level  = b[33] < D64_SAVE_MAX_LEVELS ? b[33] : 0u;
         p->lives        = b[34];
-        p->primary_mask = b[35];
+        p->primary_mask = (uint16_t)((uint16_t)b[35] | ((uint16_t)b[45] << 8));
         p->laser_level  = b[36];
         p->quad_lasers  = b[37];
         p->weapon       = b[38];
         p->sec_weapon   = b[39];
-        for (unsigned s = 0u; s < D64_SEC_COUNT; ++s)
+        for (unsigned s = 0u; s < D64_SEC_D1_COUNT; ++s)
             p->sec_ammo[s] = b[40u + s];
+        for (unsigned s = D64_SEC_D1_COUNT; s < D64_SEC_COUNT; ++s)
+            p->sec_ammo[s] = b[164u + (s - D64_SEC_D1_COUNT)];
+        p->d2_flags    = b[169];
         p->vulcan_ammo = d64_be16(b + 46);
         p->shields     = (int16_t)d64_be16(b + 48);
         p->energy      = (int16_t)d64_be16(b + 50);
@@ -504,6 +510,7 @@ int d64_save_record_level_clear(uint8_t level_index, uint32_t score, uint16_t ki
         p->weapon       = carry_ship->weapon;
         p->sec_weapon   = carry_ship->sec_weapon;
         memcpy(p->sec_ammo, carry_ship->sec_ammo, D64_SEC_COUNT);
+        p->d2_flags     = carry_ship->d2_flags;
         p->vulcan_ammo  = carry_ship->vulcan_ammo;
         p->shields      = carry_ship->shields;
         p->energy       = carry_ship->energy;

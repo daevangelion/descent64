@@ -16,6 +16,7 @@
 #include "engine/core/sys.h"
 #include "engine/render/render.h"
 #include "engine/snd/music.h"
+#include "engine/snd/sd_wav.h"
 #include "engine/ui/font.h"
 #include "engine/ui/front.h"
 #include "n64midi/mix.h"
@@ -36,16 +37,10 @@ static void pump_sfx_events(const d64_game_state_t *gs)
 
 static void play_level_music(uint8_t lvl_idx)
 {
-    static const char *lvl_songs[7] = {
-        "GAME01", "GAME02", "GAME03", "GAME04", "GAME05", "GAME06", "GAME07"
-    };
     d64_music_volume(g_d64_opts.music_on ? 200u : 0u);
     if (!d64_music_available())
         return;
-    if (d64_music_play(lvl_songs[lvl_idx % 7u], 1, 1) != 0) {
-        if (d64_music_play(lvl_songs[lvl_idx % 5u], 1, 1) != 0)
-            (void)d64_music_play_index(0u, 1, 1);
-    }
+    (void)d64_music_play_level(lvl_idx);
 }
 
 static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cursor,
@@ -84,28 +79,47 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
         return;
     }
 
-    d64_gpu_2d_fill(68, 28, 184, 182, 0x1085u);
-    d64_gpu_2d_fill(68, 28, 184, 2, 0x5295u);
-    d64_gpu_2d_fill(68, 208, 184, 2, 0x0001u);
-    d64_gpu_2d_fill(68, 28, 2, 182, 0x5295u);
-    d64_gpu_2d_fill(250, 28, 2, 182, 0x0001u);
-    d64_font_draw_centered(160, 36, 1, 0xffe1u, "PAUSED");
+    int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
+    const d64_game_state_t *pgs = d64_game_state();
+    int box_y = is_d2 ? 20 : 28;
+    int box_h = is_d2 ? 198 : 182;
+    int step  = is_d2 ? 14 : 15;
+    int y0    = is_d2 ? 42 : 52;
+    uint8_t abort_idx = is_d2 ? 10u : 8u;
 
-    d64_font_draw(84, 52,  1, cursor == 0 ? 0xffe1u : 0xdedbu, cursor == 0 ? "> RESUME GAME" : "  RESUME GAME");
-    d64_font_draw(84, 67,  1, cursor == 1 ? 0x2fe9u : 0xdedbu, cursor == 1 ? "> AUTOMAP" : "  AUTOMAP");
-    d64_font_draw(84, 82,  1, cursor == 2 ? 0x2fe9u : 0xdedbu, cursor == 2 ? "> SAVE GAME" : "  SAVE GAME");
-    d64_font_draw(84, 97,  1, cursor == 3 ? 0x07ffu : 0xdedbu, cursor == 3 ? "> LOAD GAME" : "  LOAD GAME");
-    d64_font_draw(84, 112, 1, cursor == 4 ? 0xffe1u : 0xdedbu, cursor == 4 ? "> RESTART LEVEL" : "  RESTART LEVEL");
+    d64_gpu_2d_fill(68, box_y, 184, box_h, 0x1085u);
+    d64_gpu_2d_fill(68, box_y, 184, 2, 0x5295u);
+    d64_gpu_2d_fill(68, box_y + box_h - 2, 184, 2, 0x0001u);
+    d64_gpu_2d_fill(68, box_y, 2, box_h, 0x5295u);
+    d64_gpu_2d_fill(250, box_y, 2, box_h, 0x0001u);
+    d64_font_draw_centered(160, box_y + 8, 1, 0xffe1u, "PAUSED");
+
+    d64_font_draw(84, y0 + 0 * step, 1, cursor == 0 ? 0xffe1u : 0xdedbu, cursor == 0 ? "> RESUME GAME" : "  RESUME GAME");
+    d64_font_draw(84, y0 + 1 * step, 1, cursor == 1 ? 0x2fe9u : 0xdedbu, cursor == 1 ? "> AUTOMAP" : "  AUTOMAP");
+    d64_font_draw(84, y0 + 2 * step, 1, cursor == 2 ? 0x2fe9u : 0xdedbu, cursor == 2 ? "> SAVE GAME" : "  SAVE GAME");
+    d64_font_draw(84, y0 + 3 * step, 1, cursor == 3 ? 0x07ffu : 0xdedbu, cursor == 3 ? "> LOAD GAME" : "  LOAD GAME");
+    d64_font_draw(84, y0 + 4 * step, 1, cursor == 4 ? 0xffe1u : 0xdedbu, cursor == 4 ? "> RESTART LEVEL" : "  RESTART LEVEL");
     d64_snprintf(buf, sizeof(buf), "%s MUSIC: %s", cursor == 5 ? ">" : " ", g_d64_opts.music_on ? "ON" : "OFF");
-    d64_font_draw(84, 127, 1, cursor == 5 ? 0xffe1u : 0xdedbu, buf);
+    d64_font_draw(84, y0 + 5 * step, 1, cursor == 5 ? 0xffe1u : 0xdedbu, buf);
     d64_snprintf(buf, sizeof(buf), "%s SOUND FX: %s", cursor == 6 ? ">" : " ", g_d64_opts.sfx_on ? "ON" : "OFF");
-    d64_font_draw(84, 142, 1, cursor == 6 ? 0xffe1u : 0xdedbu, buf);
+    d64_font_draw(84, y0 + 6 * step, 1, cursor == 6 ? 0xffe1u : 0xdedbu, buf);
     d64_snprintf(buf, sizeof(buf), "%s INVERT PITCH: %s", cursor == 7 ? ">" : " ", g_d64_opts.invert_pitch ? "YES" : "NO");
-    d64_font_draw(84, 157, 1, cursor == 7 ? 0xffe1u : 0xdedbu, buf);
-    d64_font_draw(84, 172, 1, cursor == 8 ? 0xf801u : 0xdedbu, cursor == 8 ? "> ABORT TO MENU" : "  ABORT TO MENU");
+    d64_font_draw(84, y0 + 7 * step, 1, cursor == 7 ? 0xffe1u : 0xdedbu, buf);
+    if (is_d2) {
+        const d64_ship_t *p0 = pgs ? &pgs->players[0] : NULL;
+        const char *hl_st = (p0 && (p0->d2_flags & D64_D2_HEADLIGHT))
+                                ? ((p0->d2_flags & D64_D2_HEADLIGHT_ON) ? "ON" : "OFF")
+                                : "--";
+        d64_snprintf(buf, sizeof(buf), "%s HEADLIGHT: %s", cursor == 8 ? ">" : " ", hl_st);
+        d64_font_draw(84, y0 + 8 * step, 1, cursor == 8 ? 0xffe1u : 0xdedbu, buf);
+        d64_font_draw(84, y0 + 9 * step, 1, cursor == 9 ? 0x07ffu : 0xdedbu,
+                      cursor == 9 ? "> CONVERT EN->SH" : "  CONVERT EN->SH");
+    }
+    d64_font_draw(84, y0 + (int)abort_idx * step, 1, cursor == abort_idx ? 0xf801u : 0xdedbu,
+                  cursor == abort_idx ? "> ABORT TO MENU" : "  ABORT TO MENU");
 
     if (status_msg && status_msg[0])
-        d64_font_draw_centered(160, 192, 1, status_col, status_msg);
+        d64_font_draw_centered(160, box_y + box_h - 14, 1, status_col, status_msg);
 }
 
 /* Verify every demo level (1..7) loads inside 4 MiB pools, unlocks exit on reactor/boss kill,
@@ -1425,6 +1439,634 @@ static int verify_keys_and_robot_orient(const d64_level_view_t *lvl)
     return ok;
 }
 
+/* Self-contained deterministic SD WAV decoder selftest (in-memory reader):
+ * verifies RIFF chunk skipping, 16-bit stereo PCM + 4-bit stereo MS IMA-ADPCM,
+ * Q16.16 22050->11025 Hz resampling, seamless looping, stereo separation, and volume scaling. */
+typedef struct {
+    const uint8_t *data;
+    uint32_t size;
+    uint32_t pos;
+} mem_wav_reader_t;
+
+static int mem_wav_read(void *user, void *dst, uint32_t bytes)
+{
+    mem_wav_reader_t *m = (mem_wav_reader_t *)user;
+    uint32_t avail;
+    if (!m || !dst)
+        return -1;
+    if (m->pos >= m->size)
+        return 0;
+    avail = m->size - m->pos;
+    if (bytes > avail)
+        bytes = avail;
+    memcpy(dst, m->data + m->pos, bytes);
+    m->pos += bytes;
+    return (int)bytes;
+}
+
+static int mem_wav_seek(void *user, uint32_t offset)
+{
+    mem_wav_reader_t *m = (mem_wav_reader_t *)user;
+    if (!m || offset > m->size)
+        return -1;
+    m->pos = offset;
+    return 0;
+}
+
+static void put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static int verify_sd_wav(void)
+{
+    uint8_t wav_img[512];
+    uint8_t stream_buf[512];
+    int16_t pcm_out[64 * 2];
+    d64_sd_wav_t wav;
+    mem_wav_reader_t mr;
+    d64_sd_reader_t rdr;
+    int pcm_l_peak = 0, pcm_r_peak = 0, pcm_stereo_diff = 0, pcm_loop_ok = 0, mute_ok = 1;
+    int ima_l_peak = 0, ima_r_peak = 0, ima_stereo_diff = 0, ima_loop_ok = 0;
+
+    rdr.user = &mr;
+    rdr.read = mem_wav_read;
+    rdr.seek = mem_wav_seek;
+
+    /* 1. Synthesized 22050 Hz 16-bit stereo PCM WAV with JUNK + fact chunks (64 frames = 256 B). */
+    {
+        uint32_t pos = 0u;
+        memset(wav_img, 0, sizeof(wav_img));
+        memcpy(wav_img + pos, "RIFF", 4u); pos += 4u;
+        pos += 4u; /* riff_size patched below */
+        memcpy(wav_img + pos, "WAVE", 4u); pos += 4u;
+
+        /* JUNK chunk (4 B payload) to verify unknown-chunk skipping. */
+        memcpy(wav_img + pos, "JUNK", 4u); pos += 4u;
+        put_le32(wav_img + pos, 4u); pos += 4u;
+        pos += 4u;
+
+        /* fmt  chunk (16 B): PCM, 2ch, 22050 Hz, 16-bit LE. */
+        memcpy(wav_img + pos, "fmt ", 4u); pos += 4u;
+        put_le32(wav_img + pos, 16u); pos += 4u;
+        put_le16(wav_img + pos + 0u, (uint16_t)D64_WAV_FMT_PCM);
+        put_le16(wav_img + pos + 2u, 2u);
+        put_le32(wav_img + pos + 4u, 22050u);
+        put_le32(wav_img + pos + 8u, 22050u * 4u);
+        put_le16(wav_img + pos + 12u, 4u);
+        put_le16(wav_img + pos + 14u, 16u);
+        pos += 16u;
+
+        /* fact chunk (4 B) to verify chunk skipping before data. */
+        memcpy(wav_img + pos, "fact", 4u); pos += 4u;
+        put_le32(wav_img + pos, 4u); pos += 4u;
+        put_le32(wav_img + pos, 64u); pos += 4u;
+
+        /* data chunk: 64 stereo frames (256 B). */
+        memcpy(wav_img + pos, "data", 4u); pos += 4u;
+        put_le32(wav_img + pos, 64u * 4u); pos += 4u;
+        for (uint32_t i = 0u; i < 64u; ++i) {
+            int16_t sl = ((i & 8u) == 0u) ? 14000 : -14000;
+            int16_t sr = (((i + 4u) & 8u) == 0u) ? -9000 : 9000;
+            put_le16(wav_img + pos, (uint16_t)sl); pos += 2u;
+            put_le16(wav_img + pos, (uint16_t)sr); pos += 2u;
+        }
+        put_le32(wav_img + 4u, pos - 8u);
+
+        mr.data = wav_img;
+        mr.size = pos;
+        mr.pos  = 0u;
+        if (d64_sd_wav_open(&wav, &rdr, stream_buf, sizeof(stream_buf), 11025u, 1) == 0) {
+            /* Decode 3 chunks x 64 frames = 192 output frames = 384 input frames (6 full loops!). */
+            for (int c = 0; c < 3; ++c) {
+                uint32_t got = d64_sd_wav_decode(&wav, pcm_out, 64u, 200u);
+                if (got == 64u) {
+                    int chunk_peak = 0;
+                    for (uint32_t i = 0u; i < 64u; ++i) {
+                        int al = pcm_out[i * 2u + 0u] < 0 ? -pcm_out[i * 2u + 0u] : pcm_out[i * 2u + 0u];
+                        int ar = pcm_out[i * 2u + 1u] < 0 ? -pcm_out[i * 2u + 1u] : pcm_out[i * 2u + 1u];
+                        if (al > pcm_l_peak) pcm_l_peak = al;
+                        if (ar > pcm_r_peak) pcm_r_peak = ar;
+                        if (al > chunk_peak) chunk_peak = al;
+                        if (pcm_out[i * 2u + 0u] != pcm_out[i * 2u + 1u]) pcm_stereo_diff = 1;
+                    }
+                    if (c == 2 && chunk_peak > 0)
+                        pcm_loop_ok = 1;
+                }
+            }
+            /* Verify vol=0 produces exact silence. */
+            if (d64_sd_wav_decode(&wav, pcm_out, 64u, 0u) == 64u) {
+                for (uint32_t i = 0u; i < 64u * 2u; ++i) {
+                    if (pcm_out[i] != 0)
+                        mute_ok = 0;
+                }
+            } else {
+                mute_ok = 0;
+            }
+            d64_sd_wav_close(&wav);
+        }
+    }
+
+    /* 2. Synthesized 22050 Hz 4-bit stereo MS IMA-ADPCM WAV (1 block = 256 B = 249 stereo samples). */
+    {
+        uint32_t pos = 0u;
+        const uint16_t blk_align = 256u;
+        memset(wav_img, 0, sizeof(wav_img));
+        memcpy(wav_img + pos, "RIFF", 4u); pos += 4u;
+        pos += 4u;
+        memcpy(wav_img + pos, "WAVE", 4u); pos += 4u;
+
+        /* fmt  chunk (20 B): MS IMA-ADPCM (0x0011), 2ch, 22050 Hz, 4-bit, block_align=256. */
+        memcpy(wav_img + pos, "fmt ", 4u); pos += 4u;
+        put_le32(wav_img + pos, 20u); pos += 4u;
+        put_le16(wav_img + pos + 0u, (uint16_t)D64_WAV_FMT_IMA_ADPCM);
+        put_le16(wav_img + pos + 2u, 2u);
+        put_le32(wav_img + pos + 4u, 22050u);
+        put_le32(wav_img + pos + 8u, 22670u);
+        put_le16(wav_img + pos + 12u, blk_align);
+        put_le16(wav_img + pos + 14u, 4u);
+        put_le16(wav_img + pos + 16u, 2u);
+        put_le16(wav_img + pos + 18u, 249u);
+        pos += 20u;
+
+        /* data chunk: 1 MS IMA-ADPCM stereo block (256 B). */
+        memcpy(wav_img + pos, "data", 4u); pos += 4u;
+        put_le32(wav_img + pos, blk_align); pos += 4u;
+        /* Left channel 4-byte block header: pred=+6000, step_idx=35. */
+        put_le16(wav_img + pos + 0u, (uint16_t)(int16_t)6000);
+        wav_img[pos + 2u] = 35u;
+        wav_img[pos + 3u] = 0u;
+        /* Right channel 4-byte block header: pred=-5000, step_idx=30. */
+        put_le16(wav_img + pos + 4u, (uint16_t)(int16_t)(-5000));
+        wav_img[pos + 6u] = 30u;
+        wav_img[pos + 7u] = 0u;
+        /* 31 interleaved 8-byte chunks: 4 B Left nibbles, 4 B Right nibbles. */
+        for (uint32_t c = 0u; c < 31u; ++c) {
+            uint8_t *ch = wav_img + pos + 8u + c * 8u;
+            uint8_t lpat = (c & 1u) ? 0xbbu : 0x33u; /* alternating -/+ steps */
+            uint8_t rpat = (c & 1u) ? 0x22u : 0xaau; /* opposite phase on Right */
+            ch[0] = lpat; ch[1] = lpat; ch[2] = lpat; ch[3] = lpat;
+            ch[4] = rpat; ch[5] = rpat; ch[6] = rpat; ch[7] = rpat;
+        }
+        pos += blk_align;
+        put_le32(wav_img + 4u, pos - 8u);
+
+        mr.data = wav_img;
+        mr.size = pos;
+        mr.pos  = 0u;
+        if (d64_sd_wav_open(&wav, &rdr, stream_buf, sizeof(stream_buf), 11025u, 1) == 0) {
+            /* Decode 5 chunks x 64 frames = 320 output frames = 640 input frames (>2.5 loops!). */
+            for (int c = 0; c < 5; ++c) {
+                uint32_t got = d64_sd_wav_decode(&wav, pcm_out, 64u, 220u);
+                if (got == 64u) {
+                    int chunk_peak = 0;
+                    for (uint32_t i = 0u; i < 64u; ++i) {
+                        int al = pcm_out[i * 2u + 0u] < 0 ? -pcm_out[i * 2u + 0u] : pcm_out[i * 2u + 0u];
+                        int ar = pcm_out[i * 2u + 1u] < 0 ? -pcm_out[i * 2u + 1u] : pcm_out[i * 2u + 1u];
+                        if (al > ima_l_peak) ima_l_peak = al;
+                        if (ar > ima_r_peak) ima_r_peak = ar;
+                        if (al > chunk_peak) chunk_peak = al;
+                        if (pcm_out[i * 2u + 0u] != pcm_out[i * 2u + 1u]) ima_stereo_diff = 1;
+                    }
+                    if (c == 4 && chunk_peak > 0)
+                        ima_loop_ok = 1;
+                }
+            }
+            d64_sd_wav_close(&wav);
+        }
+    }
+
+    int ok = (pcm_l_peak > 0 && pcm_r_peak > 0 && pcm_stereo_diff && pcm_loop_ok && mute_ok &&
+              ima_l_peak > 0 && ima_r_peak > 0 && ima_stereo_diff && ima_loop_ok);
+    log_printf("selftest-sd-wav: %s (pcm_l=%d pcm_r=%d pcm_loop=%d ima_l=%d ima_r=%d ima_loop=%d mute=%d)\n",
+               ok ? "PASS" : "FAIL", pcm_l_peak, pcm_r_peak, pcm_loop_ok,
+               ima_l_peak, ima_r_peak, ima_loop_ok, mute_ok);
+    return ok;
+}
+
+/* Verify secret level metadata, loadability of all cooked secret levels, and
+ * D64_TRIG_SECRET_EXIT runtime trigger behavior (immediate on D2, post-reactor on D1). */
+static int verify_secret_levels(void)
+{
+    const d64_manifest_hdr_t *mf = d64_res_manifest();
+    uint32_t main_cnt = mf->main_level_count ? (uint32_t)mf->main_level_count : mf->level_count;
+    uint32_t sec_cnt = (uint32_t)mf->secret_count;
+    uint32_t loaded_ok = 0u;
+    int meta_ok = (main_cnt + sec_cnt == mf->level_count);
+    int trig_ok = 0;
+
+    for (uint32_t s = 0u; s < sec_cnt; ++s) {
+        uint32_t li = main_cnt + s;
+        if (li < mf->level_count && d64_res_load_level(li) == 0 &&
+            d64_res_level() != NULL && d64_res_level()->hdr->nsegs >= 16u) {
+            loaded_ok++;
+        }
+    }
+
+    if (d64_res_load_level(0u) == 0) {
+        const d64_level_view_t *lvl = d64_res_level();
+        d64_game_start(lvl, 1u, 1u, 0u);
+        d64_game_state_t *mut = d64_game_state_mut();
+        d64_ship_t *pl = &mut->players[0];
+        d64_pad_t idle;
+        memset(&idle, 0, sizeof(idle));
+
+        /* Inject a synthetic open D64_TRIG_SECRET_EXIT trigger at player's segment. */
+        if (mut->ndoors < D64_MAX_DOORS) {
+            d64_door_t *dr = &mut->doors[mut->ndoors++];
+            memset(dr, 0, sizeof(*dr));
+            dr->seg0      = pl->seg;
+            dr->seg1      = pl->seg;
+            dr->wall_type = D64_WALL_OPEN;
+            dr->state     = 2u;
+            dr->open_frac = 30u;
+            dr->trig_kind = D64_TRIG_SECRET_EXIT;
+            dr->center[0] = (int16_t)D64_F2I(pl->pos.x);
+            dr->center[1] = (int16_t)D64_F2I(pl->pos.y);
+            dr->center[2] = (int16_t)D64_F2I(pl->pos.z);
+
+            if ((mf->flags & D64_GAME_FLAG_D2) != 0u) {
+                /* D2: secret teleporter works immediately before reactor destruction. */
+                mut->reactor_destroyed = 0u;
+                mut->has_reactor = 1u;
+            } else {
+                /* D1/synth: requires reactor destroyed (or no reactor). */
+                mut->reactor_destroyed = 1u;
+            }
+            d64_game_tick(lvl, &idle, NULL);
+            trig_ok = (mut->secret_exit_taken == 1u && mut->level_complete == 1u);
+        }
+    }
+
+    int ok = meta_ok && (loaded_ok == sec_cnt) && trig_ok;
+    log_printf("selftest-secrets: %s (main=%lu secrets=%lu loaded=%lu trig=%d)\n",
+               ok ? "PASS" : "FAIL", (unsigned long)main_cnt,
+               (unsigned long)sec_cnt, (unsigned long)loaded_ok, trig_ok);
+    return ok;
+}
+
+/* Deterministic Descent 2 gameplay parity check (selftest-d2):
+ * Phoenix wall bounce, Helix 5-bolt fan, Flash robot blinding, Afterburner speed & charge drain,
+ * Guide-Bot friendliness & BFS target, Thief-Bot steal & drop-on-death, Forcefield switch disable. */
+static int verify_d2_gameplay(const d64_level_view_t *lvl)
+{
+    int phoenix_ok = 0, helix_ok = 0, flash_ok = 0, ab_ok = 0;
+    int guide_ok = 0, thief_ok = 0, ff_ok = 0;
+    d64_pad_t idle, z_pad, r_pad, a_pad, al_pad;
+    uint32_t t;
+    unsigned i;
+
+    if (!(d64_res_manifest()->flags & D64_GAME_FLAG_D2))
+        return 1; /* D1 / synth pack: skip D2-only suite */
+
+    memset(&idle, 0, sizeof(idle));
+    memset(&z_pad, 0, sizeof(z_pad));
+    memset(&r_pad, 0, sizeof(r_pad));
+    memset(&a_pad, 0, sizeof(a_pad));
+    memset(&al_pad, 0, sizeof(al_pad));
+    z_pad.buttons  = D64_BTN_Z;
+    r_pad.buttons  = D64_BTN_R;
+    a_pad.buttons  = D64_BTN_A;
+    al_pad.buttons = (uint16_t)(D64_BTN_A | D64_BTN_L);
+
+    d64_game_start(lvl, 1u, 1u, 0u);
+    d64_game_state_t *mut = d64_game_state_mut();
+    d64_ship_t *pl = &mut->players[0];
+
+    for (uint16_t r = 0u; r < mut->nrobots; ++r)
+        mut->robots[r].active = 0u;
+    for (uint16_t it = 0u; it < mut->nitems; ++it)
+        mut->items[it].active = 0u;
+    mut->nitems = 0u;
+    if (mut->nrobots < 2u)
+        mut->nrobots = 2u;
+
+    /* 1. Phoenix wall bounce: bounces_left decrements 2 -> 1 and velocity reflects off wall normal. */
+    for (uint16_t d = 0u; d < mut->ndoors; ++d) {
+        if (mut->doors[d].seg0 == pl->seg || mut->doors[d].seg1 == pl->seg) {
+            mut->doors[d].state = 2u;
+            mut->doors[d].open_frac = 30u;
+        }
+    }
+    pl->invuln_ticks = 2400u;
+    pl->energy = 200;
+    pl->primary_mask |= (uint16_t)(1u << D64_WP_PHOENIX);
+    pl->weapon = D64_WP_PHOENIX;
+    pl->fire_cd = 0u;
+    pl->vel = (d64_vec3){ 0, 0, 0 };
+    {
+        const d64_seg_t *s = &lvl->segs[pl->seg];
+        d64_vec3 wall_n = { 0, 0, D64_FIX_ONE };
+        pl->pos = (d64_vec3){
+            D64_I2F(s->sphere_center[0]),
+            D64_I2F(s->sphere_center[1]),
+            D64_I2F(s->sphere_center[2])
+        };
+        if (s->coll_count > 0u) {
+            const d64_coll_tri_t *best_ct = &lvl->coll[s->coll_first];
+            int32_t best_dist = -1;
+            for (uint16_t ci = 0u; ci < s->coll_count; ++ci) {
+                const d64_coll_tri_t *ct = &lvl->coll[s->coll_first + ci];
+                int32_t dist_i = (int32_t)(((int64_t)ct->n[0] * s->sphere_center[0] +
+                                            (int64_t)ct->n[1] * s->sphere_center[1] +
+                                            (int64_t)ct->n[2] * s->sphere_center[2] - ct->d) >> 14);
+                if (dist_i > best_dist) {
+                    best_dist = dist_i;
+                    best_ct = ct;
+                }
+            }
+            wall_n = (d64_vec3){ (d64_fix)best_ct->n[0] << 2, (d64_fix)best_ct->n[1] << 2, (d64_fix)best_ct->n[2] << 2 };
+            d64_vec3 aim = { -wall_n.x, -wall_n.y, -wall_n.z };
+            if (aim.x != 0 || aim.y != 0 || aim.z != 0)
+                d64_mat3_from_fwd(&pl->orient, aim);
+        }
+        d64_game_tick(lvl, &z_pad, NULL);
+        int ph_idx = -1;
+        for (i = 0u; i < D64_MAX_SHOTS; ++i) {
+            if (mut->shots[i].active && mut->shots[i].kind == D64_SHOT_PHOENIX) {
+                ph_idx = (int)i;
+                break;
+            }
+        }
+        if (ph_idx >= 0) {
+            for (t = 0u; t < 25u && mut->shots[ph_idx].active; ++t) {
+                if (mut->shots[ph_idx].bounces_left < 2u) {
+                    d64_fix dot_n = d64_vec3_dot(mut->shots[ph_idx].vel, wall_n);
+                    if (dot_n > 0) {
+                        phoenix_ok = 1;
+                        break;
+                    }
+                }
+                d64_game_tick(lvl, &idle, NULL);
+            }
+        }
+    }
+
+    /* 2. Helix 5-bolt fan spawn & phase rotation. */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->seg      = lvl->hdr->spawn_seg;
+    pl->pos      = (d64_vec3){ lvl->hdr->spawn_pos[0], lvl->hdr->spawn_pos[1], lvl->hdr->spawn_pos[2] };
+    pl->orient.r = (d64_vec3){ lvl->hdr->spawn_orient[0], lvl->hdr->spawn_orient[1], lvl->hdr->spawn_orient[2] };
+    pl->orient.u = (d64_vec3){ lvl->hdr->spawn_orient[3], lvl->hdr->spawn_orient[4], lvl->hdr->spawn_orient[5] };
+    pl->orient.f = (d64_vec3){ lvl->hdr->spawn_orient[6], lvl->hdr->spawn_orient[7], lvl->hdr->spawn_orient[8] };
+    d64_mat3_orthonormalize(&pl->orient);
+    pl->vel = (d64_vec3){ 0, 0, 0 };
+    pl->primary_mask |= (uint16_t)(1u << D64_WP_HELIX);
+    pl->weapon = D64_WP_HELIX;
+    pl->fire_cd = 0u;
+    pl->energy = 200;
+    pl->helix_phase = 0u;
+    d64_game_tick(lvl, &z_pad, NULL);
+    {
+        unsigned hcnt = 0u;
+        for (i = 0u; i < D64_MAX_SHOTS; ++i) {
+            if (mut->shots[i].active && mut->shots[i].kind == D64_SHOT_HELIX)
+                hcnt++;
+        }
+        helix_ok = (hcnt == 5u && pl->helix_phase == 1u);
+    }
+
+    /* 3. Flash missile blinds nearby hostile robot (blind_ticks > 0). */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->seg      = lvl->hdr->spawn_seg;
+    pl->pos      = (d64_vec3){ lvl->hdr->spawn_pos[0], lvl->hdr->spawn_pos[1], lvl->hdr->spawn_pos[2] };
+    pl->orient.r = (d64_vec3){ lvl->hdr->spawn_orient[0], lvl->hdr->spawn_orient[1], lvl->hdr->spawn_orient[2] };
+    pl->orient.u = (d64_vec3){ lvl->hdr->spawn_orient[3], lvl->hdr->spawn_orient[4], lvl->hdr->spawn_orient[5] };
+    pl->orient.f = (d64_vec3){ lvl->hdr->spawn_orient[6], lvl->hdr->spawn_orient[7], lvl->hdr->spawn_orient[8] };
+    d64_mat3_orthonormalize(&pl->orient);
+    pl->vel = (d64_vec3){ 0, 0, 0 };
+    pl->sec_weapon = D64_SEC_FLASH;
+    pl->sec_ammo[D64_SEC_FLASH] = 2u;
+    pl->sec_cd = 0u;
+    {
+        d64_robot_t *tgt = &mut->robots[0];
+        memset(tgt, 0, sizeof(*tgt));
+        tgt->active   = 1u;
+        tgt->ent_type = D64_ENT_ROBOT;
+        tgt->seg      = pl->seg;
+        tgt->hp       = 200;
+        tgt->max_hp   = 200;
+        tgt->radius   = 8u;
+        tgt->fire_cd  = 200u;
+        tgt->pos = (d64_vec3){
+            pl->pos.x + d64_fix_mul(pl->orient.f.x, D64_I2F(12)),
+            pl->pos.y + d64_fix_mul(pl->orient.f.y, D64_I2F(12)),
+            pl->pos.z + d64_fix_mul(pl->orient.f.z, D64_I2F(12))
+        };
+        tgt->fwd = (d64_vec3){ -pl->orient.f.x, -pl->orient.f.y, -pl->orient.f.z };
+        d64_game_tick(lvl, &r_pad, NULL);
+        for (t = 0u; t < 20u; ++t) {
+            if (tgt->blind_ticks > 0u) {
+                flash_ok = 1;
+                break;
+            }
+            d64_game_tick(lvl, &idle, NULL);
+        }
+        tgt->active = 0u;
+    }
+
+    /* 4. Afterburner speed boost & charge drain. */
+    {
+        d64_vec3 start_pos = {
+            D64_I2F(lvl->segs[lvl->hdr->spawn_seg].sphere_center[0]),
+            D64_I2F(lvl->segs[lvl->hdr->spawn_seg].sphere_center[1]),
+            D64_I2F(lvl->segs[lvl->hdr->spawn_seg].sphere_center[2])
+        };
+        d64_fix spd_norm = 0, spd_ab = 0;
+        pl->d2_flags |= D64_D2_AFTERBURNER;
+        pl->afterburner_charge = 255u;
+        pl->vel = (d64_vec3){ 0, 0, 0 };
+        for (t = 0u; t < 12u; ++t) {
+            pl->pos = start_pos;
+            pl->seg = lvl->hdr->spawn_seg;
+            d64_game_tick(lvl, &a_pad, NULL);
+        }
+        spd_norm = d64_vec3_len(pl->vel);
+
+        pl->vel = (d64_vec3){ 0, 0, 0 };
+        pl->afterburner_charge = 255u;
+        for (t = 0u; t < 12u; ++t) {
+            pl->pos = start_pos;
+            pl->seg = lvl->hdr->spawn_seg;
+            d64_game_tick(lvl, &al_pad, NULL);
+        }
+        spd_ab = d64_vec3_len(pl->vel);
+        ab_ok = (spd_ab > spd_norm && pl->afterburner_charge < 255u);
+        pl->vel = (d64_vec3){ 0, 0, 0 };
+    }
+
+    /* 5. Guide-Bot friendliness (immune to player shots) & BFS target toward uncollected key. */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->seg = lvl->hdr->spawn_seg;
+    pl->pos = (d64_vec3){ lvl->hdr->spawn_pos[0], lvl->hdr->spawn_pos[1], lvl->hdr->spawn_pos[2] };
+    pl->keys = 0u;
+    pl->weapon = D64_WP_LASER;
+    pl->fire_cd = 0u;
+    pl->energy = 200;
+    {
+        uint16_t key_seg = pl->seg;
+        const d64_seg_t *sp = &lvl->segs[pl->seg];
+        for (uint16_t pi = 0u; pi < sp->portal_count; ++pi) {
+            uint16_t nb = lvl->portals[sp->portal_first + pi].neighbor_seg;
+            if (nb < lvl->hdr->nsegs && nb != pl->seg) {
+                key_seg = nb;
+                break;
+            }
+        }
+        mut->nitems = 1u;
+        memset(&mut->items[0], 0, sizeof(mut->items[0]));
+        mut->items[0].active   = 1u;
+        mut->items[0].ent_type = D64_ENT_POWERUP;
+        mut->items[0].id       = 4u; /* Blue Key */
+        mut->items[0].seg      = key_seg;
+        mut->items[0].pos      = (d64_vec3){
+            D64_I2F(lvl->segs[key_seg].sphere_center[0]),
+            D64_I2F(lvl->segs[key_seg].sphere_center[1]),
+            D64_I2F(lvl->segs[key_seg].sphere_center[2])
+        };
+
+        d64_robot_t *gb = &mut->robots[0];
+        memset(gb, 0, sizeof(*gb));
+        gb->active         = 1u;
+        gb->ent_type       = D64_ENT_ROBOT;
+        gb->d2_flags       = D64_ROB_D2_COMPANION;
+        gb->seg            = pl->seg;
+        gb->hp             = 100;
+        gb->max_hp         = 100;
+        gb->radius         = 6u;
+        gb->path_seg       = 0xffffu;
+        gb->guide_goal_seg = 0xffffu;
+        gb->pos = (d64_vec3){
+            pl->pos.x + d64_fix_mul(pl->orient.f.x, D64_I2F(10)),
+            pl->pos.y + d64_fix_mul(pl->orient.f.y, D64_I2F(10)),
+            pl->pos.z + d64_fix_mul(pl->orient.f.z, D64_I2F(10))
+        };
+        gb->fwd = pl->orient.f;
+
+        d64_game_tick(lvl, &z_pad, NULL);
+        for (t = 0u; t < 10u; ++t)
+            d64_game_tick(lvl, &idle, NULL);
+        guide_ok = (gb->active && gb->hp == 100 && gb->guide_goal_seg == key_seg &&
+                    gb->path_seg != 0xffffu);
+        gb->active = 0u;
+        mut->items[0].active = 0u;
+        mut->nitems = 0u;
+    }
+
+    /* 6. Thief-Bot steals owned Quad Lasers, flees, and drops it back on death. */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->seg = lvl->hdr->spawn_seg;
+    pl->pos = (d64_vec3){ lvl->hdr->spawn_pos[0], lvl->hdr->spawn_pos[1], lvl->hdr->spawn_pos[2] };
+    pl->vel = (d64_vec3){ 0, 0, 0 };
+    pl->quad_lasers = 1u;
+    pl->weapon = D64_WP_LASER;
+    pl->laser_level = 4u;
+    pl->fire_cd = 0u;
+    pl->energy = 200;
+    mut->thief_stolen_count = 0u;
+    {
+        d64_robot_t *tb = &mut->robots[0];
+        int stole_ok = 0, drop_ok = 0;
+        memset(tb, 0, sizeof(*tb));
+        tb->active   = 1u;
+        tb->ent_type = D64_ENT_ROBOT;
+        tb->d2_flags = D64_ROB_D2_THIEF;
+        tb->seg      = pl->seg;
+        tb->hp       = 8;
+        tb->max_hp   = 8;
+        tb->radius   = 6u;
+        tb->pos = (d64_vec3){
+            pl->pos.x + d64_fix_mul(pl->orient.f.x, D64_I2F(8)),
+            pl->pos.y + d64_fix_mul(pl->orient.f.y, D64_I2F(8)),
+            pl->pos.z + d64_fix_mul(pl->orient.f.z, D64_I2F(8))
+        };
+        tb->fwd = (d64_vec3){ -pl->orient.f.x, -pl->orient.f.y, -pl->orient.f.z };
+        d64_game_tick(lvl, &idle, NULL);
+        stole_ok = (pl->quad_lasers == 0u && mut->thief_stolen_count >= 1u && tb->thief_flee_ticks > 0u);
+
+        /* Hold thief in front of ship and destroy it -> must drop Quad Lasers (id=12). */
+        pl->fire_cd = 0u;
+        for (t = 0u; t < 12u && tb->active; ++t) {
+            tb->pos = (d64_vec3){
+                pl->pos.x + d64_fix_mul(pl->orient.f.x, D64_I2F(12)),
+                pl->pos.y + d64_fix_mul(pl->orient.f.y, D64_I2F(12)),
+                pl->pos.z + d64_fix_mul(pl->orient.f.z, D64_I2F(12))
+            };
+            tb->seg = pl->seg;
+            tb->vel = (d64_vec3){ 0, 0, 0 };
+            d64_game_tick(lvl, &z_pad, NULL);
+        }
+        if (!tb->active && mut->thief_stolen_count == 0u) {
+            for (uint16_t it = 0u; it < mut->nitems; ++it) {
+                if (mut->items[it].active && mut->items[it].ent_type == D64_ENT_POWERUP &&
+                    mut->items[it].id == 12u) {
+                    drop_ok = 1;
+                    break;
+                }
+            }
+        }
+        thief_ok = stole_ok && drop_ok;
+    }
+
+    /* 7. Forcefield switch disable (D64_TRIG_UNLOCK_OPEN permanently disables forcefield). */
+    memset(mut->shots, 0, sizeof(mut->shots));
+    pl->seg = lvl->hdr->spawn_seg;
+    pl->pos = (d64_vec3){ lvl->hdr->spawn_pos[0], lvl->hdr->spawn_pos[1], lvl->hdr->spawn_pos[2] };
+    pl->vel = (d64_vec3){ 0, 0, 0 };
+    pl->weapon = D64_WP_LASER;
+    pl->fire_cd = 0u;
+    pl->energy = 200;
+    if (mut->ndoors + 2u <= D64_MAX_DOORS) {
+        uint8_t ff_idx = (uint8_t)(mut->ndoors++);
+        uint8_t sw_idx = (uint8_t)(mut->ndoors++);
+        d64_door_t *ff = &mut->doors[ff_idx];
+        d64_door_t *sw = &mut->doors[sw_idx];
+        memset(ff, 0, sizeof(*ff));
+        memset(sw, 0, sizeof(*sw));
+
+        ff->seg0        = pl->seg;
+        ff->seg1        = 0xffffu;
+        ff->wall_type   = D64_WALL_CLOSED;
+        ff->key_flags   = D64_DOOR_FLAG_LOCKED;
+        ff->d2_flags    = D64_DOOR_FLAG_FORCEFIELD;
+        ff->state       = 0u;
+        ff->open_frac   = 0u;
+        ff->unlock_mask = 0x8000u;
+
+        sw->seg0      = pl->seg;
+        sw->seg1      = 0xffffu;
+        sw->wall_type = D64_WALL_OVERLAY;
+        sw->trig_kind = D64_TRIG_UNLOCK_OPEN;
+        sw->trig_mask = 0x8000u;
+        sw->center[0] = (int16_t)D64_F2I(pl->pos.x + d64_fix_mul(pl->orient.f.x, D64_I2F(12)));
+        sw->center[1] = (int16_t)D64_F2I(pl->pos.y + d64_fix_mul(pl->orient.f.y, D64_I2F(12)));
+        sw->center[2] = (int16_t)D64_F2I(pl->pos.z + d64_fix_mul(pl->orient.f.z, D64_I2F(12)));
+
+        int was_blocking = d64_door_blocks(mut, ff_idx);
+        d64_game_tick(lvl, &z_pad, NULL);
+        for (t = 0u; t < 15u && (ff->d2_flags & D64_DOOR_FLAG_FORCEFIELD); ++t)
+            d64_game_tick(lvl, &idle, NULL);
+        ff_ok = was_blocking &&
+                ((ff->d2_flags & D64_DOOR_FLAG_FORCEFIELD) == 0u) &&
+                (ff->state == 2u) &&
+                !d64_door_blocks(mut, ff_idx);
+    }
+
+    int ok = phoenix_ok && helix_ok && flash_ok && ab_ok && guide_ok && thief_ok && ff_ok;
+    log_printf("selftest-d2: %s (phoenix=%d helix=%d flash=%d ab=%d guide=%d thief=%d ff=%d)\n",
+               ok ? "PASS" : "FAIL", phoenix_ok, helix_ok, flash_ok, ab_ok, guide_ok, thief_ok, ff_ok);
+    return ok;
+}
+
 static void run_selftest(void)
 {
     /* 1. Verify `test` TLB code unit load -> call -> unload. */
@@ -1439,7 +2081,7 @@ static void run_selftest(void)
     code_loading_end();
     log_printf("selftest: tlbcode test unit PASS probe=%08lx\n", (unsigned long)probe);
 
-    /* 1b. Verify libn64midi music playback from D64F MIDD/MIDB inside 96 KiB midi pool. */
+    /* 1b. Verify libn64midi (or active SD WAV) music playback inside audio/midi pools. */
     int midi_ok = 1;
     if (d64_music_available()) {
         static uint8_t st_job[N64MIDI_JOB_MAX] __attribute__((aligned(16)));
@@ -1448,18 +2090,26 @@ static void run_selftest(void)
         if (d64_music_play("DESCENT", 1, 1) != 0)
             (void)d64_music_play_index(0u, 1, 1);
         for (uint32_t b = 0u; b < 48u; ++b) {
-            n64midi_job_t *job = (n64midi_job_t *)(void *)st_job;
-            n64midi_job_begin(job, b + 1u, 224u);
-            d64_music_plan(224u, N64MIDI_VOICES, job, sizeof(st_job));
-            n64midi_mix_exec(job, pcm);
+            if (d64_music_sd_active() && d64_music_sd_mix(pcm, 224u) == 0) {
+                /* Decoded from host/flashcart SD WAV. */
+            } else {
+                n64midi_job_t *job = (n64midi_job_t *)(void *)st_job;
+                n64midi_job_begin(job, b + 1u, 224u);
+                d64_music_plan(224u, N64MIDI_VOICES, job, sizeof(st_job));
+                n64midi_mix_exec(job, pcm);
+            }
             for (uint32_t i = 0u; i < 224u * 2u; ++i) {
                 int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
                 if (v > peak) peak = v;
             }
         }
         midi_ok = (peak > 0);
-        log_printf("selftest-midi: %s peak_pcm=%d\n", midi_ok ? "PASS" : "FAIL", peak);
+        log_printf("selftest-midi: %s peak_pcm=%d sd=%d\n",
+                   midi_ok ? "PASS" : "FAIL", peak, d64_music_sd_active());
     }
+
+    /* 1c. Verify pure C99 RIFF .WAV (PCM + stereo MS IMA-ADPCM) streaming decoder. */
+    int sd_wav_ok = verify_sd_wav();
 
     /* 2. Load `front` TLB code unit -> render Title (`descent.pcx`), Menu (`menu.pcx`),
      * and real decoded Briefing (`brief01.pcx` + `brief02.pcx`) -> unload `front`. */
@@ -1513,6 +2163,7 @@ static void run_selftest(void)
 
     /* 2b. Verify all 7 demo levels load, destroy reactor/boss, unlock exit, and complete! */
     int demo_ok = verify_demo_levels_completable();
+    int secrets_ok = verify_secret_levels();
 
     /* 3. Load Level 1 via `load` TLB code unit, verify Pass 2 & Pass 3 parity,
      * and run 90 deterministic 1P ticks. */
@@ -1529,6 +2180,7 @@ static void run_selftest(void)
     int panels_ok  = verify_panels_and_difficulty(lvl);
     int save_ok    = verify_save_and_roster(lvl);
     int keys_orient_ok = verify_keys_and_robot_orient(lvl);
+    int d2_ok      = verify_d2_gameplay(lvl);
     d64_game_start(lvl, 1u, 1u, 1u);
 
     d64_render_stats_t st;
@@ -1681,7 +2333,7 @@ static void run_selftest(void)
     code_log();
     d64_music_report();
 
-    int pass = midi_ok && demo_ok && walls_ok && portal_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && keys_orient_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
+    int pass = midi_ok && sd_wav_ok && demo_ok && secrets_ok && walls_ok && portal_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && keys_orient_ok && d2_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
                (st.gpu.triangles >= 12u) && (gs->players[0].shots_fired >= 1u);
     log_printf("SELFTEST %s hash=%08lx mode=%s\n",
                pass ? "PASS" : "FAIL", (unsigned long)hash_1p,
@@ -1956,8 +2608,11 @@ void d64_app_run(int selftest)
                         }
                     }
                 } else {
-                    if (p1_pressed & D64_BTN_D_UP)   pause_cursor = (uint8_t)((pause_cursor + 8u) % 9u);
-                    if (p1_pressed & D64_BTN_D_DOWN) pause_cursor = (uint8_t)((pause_cursor + 1u) % 9u);
+                    int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
+                    uint8_t nitems = is_d2 ? 11u : 9u;
+                    uint8_t abort_idx = is_d2 ? 10u : 8u;
+                    if (p1_pressed & D64_BTN_D_UP)   pause_cursor = (uint8_t)((pause_cursor + nitems - 1u) % nitems);
+                    if (p1_pressed & D64_BTN_D_DOWN) pause_cursor = (uint8_t)((pause_cursor + 1u) % nitems);
                     if (p1_pressed & D64_BTN_B)      paused = 0;
                     if (p1_pressed & D64_BTN_A) {
                         const d64_game_state_t *cgs = d64_game_state();
@@ -1996,7 +2651,37 @@ void d64_app_run(int selftest)
                         } else if (pause_cursor == 7u) {
                             g_d64_opts.invert_pitch ^= 1u;
                             d64_save_sync_options((uint8_t)sys_display_mode());
-                        } else if (pause_cursor == 8u) {
+                        } else if (is_d2 && pause_cursor == 8u) {
+                            d64_game_state_t *mgs = d64_game_state_mut();
+                            if (mgs && (mgs->players[0].d2_flags & D64_D2_HEADLIGHT)) {
+                                if (mgs->players[0].d2_flags & D64_D2_HEADLIGHT_ON) {
+                                    mgs->players[0].d2_flags &= (uint8_t)~D64_D2_HEADLIGHT_ON;
+                                    d64_snprintf(pause_msg, sizeof(pause_msg), "HEADLIGHT OFF");
+                                    pause_msg_col = 0xdedbu;
+                                } else if (mgs->players[0].energy > 10) {
+                                    mgs->players[0].d2_flags |= D64_D2_HEADLIGHT_ON;
+                                    d64_snprintf(pause_msg, sizeof(pause_msg), "HEADLIGHT ON");
+                                    pause_msg_col = 0xffe1u;
+                                } else {
+                                    d64_snprintf(pause_msg, sizeof(pause_msg), "LOW ENERGY!");
+                                    pause_msg_col = 0xf801u;
+                                }
+                            } else {
+                                d64_snprintf(pause_msg, sizeof(pause_msg), "NO HEADLIGHT");
+                                pause_msg_col = 0xf801u;
+                            }
+                            pause_msg_ticks = 90u;
+                        } else if (is_d2 && pause_cursor == 9u) {
+                            int conv = d64_game_use_converter(0u, 10);
+                            if (conv > 0) {
+                                d64_snprintf(pause_msg, sizeof(pause_msg), "CONVERTED +%d SH!", conv);
+                                pause_msg_col = 0x2fe9u;
+                            } else {
+                                d64_snprintf(pause_msg, sizeof(pause_msg), "CANNOT CONVERT");
+                                pause_msg_col = 0xf801u;
+                            }
+                            pause_msg_ticks = 90u;
+                        } else if (pause_cursor == abort_idx) {
                             leave_level_to_front(&split_active, D64_FRONT_OP_INIT);
                             in_game = 0;
                             paused = 0;
@@ -2061,6 +2746,14 @@ void d64_app_run(int selftest)
                 memcpy(carry_ships, gs->players, sizeof(carry_ships));
                 carry_ships[0].score = g_front.tally.score_after;
 
+                const d64_manifest_hdr_t *mf = d64_res_manifest();
+                uint32_t main_cnt = mf->main_level_count ? (uint32_t)mf->main_level_count : mf->level_count;
+                g_front.tally_secret_exit = gs->secret_exit_taken;
+                if (gs->secret_exit_taken) {
+                    g_front.secret_return_level   = (uint8_t)gs->level_index;
+                    g_front.secret_return_reactor = gs->reactor_destroyed;
+                }
+
                 if (gs->match.mode != D64_MODE_ANARCHY && gs->match.mode != D64_MODE_TEAM_ANARCHY) {
                     g_front.tally_unlocked_new = (uint8_t)d64_save_record_level_clear(
                         (uint8_t)gs->level_index,
@@ -2069,7 +2762,7 @@ void d64_app_run(int selftest)
                         gs->hostages_rescued,
                         gs->tick,
                         &carry_ships[0],
-                        d64_res_manifest()->level_count);
+                        main_cnt);
                 } else {
                     g_front.tally_unlocked_new = 0u;
                 }

@@ -250,15 +250,71 @@ h1 {
 }
 
 /* Input slots */
+.hidden {
+  display: none !important;
+}
+
+.mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 8px 12px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-steel);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+}
+
+.mode-bar.d1 {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.mode-bar.d2 {
+  border-color: rgba(34, 211, 238, 0.55);
+}
+
+.mode-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-main);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.mode-bar.d1 .dot {
+  background: var(--amber);
+  box-shadow: 0 0 8px var(--amber);
+}
+
+.mode-bar.d2 .dot {
+  background: var(--cyan);
+  box-shadow: 0 0 8px var(--cyan);
+}
+
+.mode-meta {
+  color: var(--text-dim);
+}
+
 .slots {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
-  margin-top: 14px;
+  margin-top: 10px;
 }
 
-@media (max-width: 520px) {
-  .slots {
+.slots-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+@media (max-width: 600px) {
+  .slots,
+  .slots-3 {
     grid-template-columns: 1fr;
   }
 }
@@ -274,6 +330,10 @@ h1 {
 
 .slot.loaded {
   border-color: rgba(52, 211, 153, 0.55);
+}
+
+.slot.optional-missing {
+  border-style: dashed;
 }
 
 .slot-name {
@@ -292,6 +352,93 @@ h1 {
 }
 
 .slot.loaded .slot-val {
+  color: var(--green);
+}
+
+/* Descent 2 planet PIG pills */
+.planet-section {
+  margin-top: 10px;
+}
+
+.planet-label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.planet-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .planet-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.planet-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  background: var(--bg-inset);
+  border: 1px dashed var(--border-steel);
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+
+.planet-pill.required {
+  border-style: solid;
+}
+
+.planet-pill.loaded {
+  border-style: solid;
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.planet-pill .planet-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.planet-pill.loaded .planet-name {
+  color: var(--text-main);
+}
+
+.planet-pill .dot {
+  width: 6px;
+  height: 6px;
+  background: var(--text-muted);
+  box-shadow: none;
+}
+
+.planet-pill.required:not(.loaded) .dot {
+  background: var(--amber);
+  box-shadow: 0 0 6px var(--amber);
+}
+
+.planet-pill.loaded .dot {
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+}
+
+.planet-pill .planet-val {
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+
+.planet-pill.loaded .planet-val {
   color: var(--green);
 }
 
@@ -512,6 +659,13 @@ h1 {
   color: var(--text-main);
   font-family: var(--mono);
   font-size: 0.8rem;
+}
+
+.spec-list code {
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  word-break: break-word;
 }
 
 .controls-grid {

@@ -929,7 +929,9 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
     uint8_t next_ctrl_group = 1u;
     if (game) {
         for (uint16_t ti = 0; ti < game->ntriggers; ++ti) {
-            if ((game->triggers[ti].flags & D64_RDL_TFLAG_CONTROL_DOORS) && next_ctrl_group <= 15u)
+            if ((game->triggers[ti].flags &
+                 (D64_RDL_TFLAG_CONTROL_DOORS | D64_RDL_TFLAG_UNLOCK_OPEN | D64_RDL_TFLAG_CLOSE_DOOR)) &&
+                next_ctrl_group <= 16u)
                 trig_group_of[ti] = next_ctrl_group++;
         }
     }
@@ -1091,19 +1093,48 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 if (gw->keys & D64_RDL_WKEY_RED)  dr->key_flags |= D64_KEY_RED;
                 if (gw->flags & D64_RDL_WFLAG_DOOR_AUTO)   dr->key_flags |= D64_DOOR_FLAG_AUTO;
                 if (gw->flags & D64_RDL_WFLAG_DOOR_LOCKED) dr->key_flags |= D64_DOOR_FLAG_LOCKED;
-                if (gw->type == D64_WALL_CLOSED) dr->key_flags |= D64_DOOR_FLAG_LOCKED;
+                if (gw->type == D64_WALL_CLOSED || gw->type == D64_WALL_CLOAKED)
+                    dr->key_flags |= D64_DOOR_FLAG_LOCKED;
+                if (gw->type == D64_WALL_CLOAKED)
+                    dr->d2_flags |= D64_DOOR_FLAG_CLOAKED;
+                if (tbl && tbl->ntmaps > 0u && s->sides[side].has_tex) {
+                    uint16_t wt1 = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
+                    uint16_t wt2 = (uint16_t)(s->sides[side].tmap2 & 0x3fffu);
+                    if ((wt1 < tbl->ntmaps && (tbl->tmap_flags[wt1] & 0x04u)) ||
+                        (wt2 > 0u && wt2 < tbl->ntmaps && (tbl->tmap_flags[wt2] & 0x04u))) {
+                        dr->d2_flags  |= D64_DOOR_FLAG_FORCEFIELD;
+                        dr->key_flags |= D64_DOOR_FLAG_LOCKED;
+                    }
+                }
                 if (gw->flags & D64_RDL_WFLAG_DOOR_OPENED) dr->initial_open = 1u;
                 if (gw->type == D64_WALL_BLASTABLE && dr->hp == 0) dr->hp = 60;
                 if (gw->trigger != 0xffu && gw->trigger < game->ntriggers) {
                     const d64_rdl_trigger_t *tr = &game->triggers[gw->trigger];
-                    if (tr->flags & (D64_RDL_TFLAG_EXIT | D64_RDL_TFLAG_SECRET_EXIT)) {
+                    if (tr->flags & D64_RDL_TFLAG_SECRET_EXIT) {
+                        dr->trig_kind = D64_TRIG_SECRET_EXIT;
+                        dr->key_flags |= D64_DOOR_FLAG_EXIT_TRIG;
+                    } else if (tr->flags & D64_RDL_TFLAG_EXIT) {
                         dr->trig_kind = D64_TRIG_EXIT;
                         dr->key_flags |= D64_DOOR_FLAG_EXIT_TRIG;
+                    } else if (tr->flags & D64_RDL_TFLAG_UNLOCK_OPEN) {
+                        dr->trig_kind = D64_TRIG_UNLOCK_OPEN;
+                        dr->key_flags |= D64_DOOR_FLAG_CTRL_TRIG;
+                        if (trig_group_of[gw->trigger])
+                            dr->trig_mask |= (uint16_t)(1u << (trig_group_of[gw->trigger] - 1u));
+                    } else if (tr->flags & D64_RDL_TFLAG_CLOSE_DOOR) {
+                        dr->trig_kind = D64_TRIG_CLOSE_DOOR;
+                        dr->key_flags |= D64_DOOR_FLAG_CTRL_TRIG;
+                        if (trig_group_of[gw->trigger])
+                            dr->trig_mask |= (uint16_t)(1u << (trig_group_of[gw->trigger] - 1u));
                     } else if (tr->flags & D64_RDL_TFLAG_CONTROL_DOORS) {
                         dr->trig_kind = D64_TRIG_OPEN_DOORS;
                         dr->key_flags |= D64_DOOR_FLAG_CTRL_TRIG;
                         if (trig_group_of[gw->trigger])
                             dr->trig_mask |= (uint16_t)(1u << (trig_group_of[gw->trigger] - 1u));
+                    } else if (tr->flags & D64_RDL_TFLAG_LIGHT_TOGGLE) {
+                        dr->trig_kind = D64_TRIG_LIGHT_TOGGLE;
+                        dr->trig_mask = (tr->num_links > 0u && tr->seg[0] >= 0)
+                                            ? (uint16_t)tr->seg[0] : dr->seg0;
                     } else if (tr->flags & D64_RDL_TFLAG_MATCEN) {
                         if (dr->trig_kind == D64_TRIG_NONE)
                             dr->trig_kind = D64_TRIG_MATCEN;
@@ -2074,7 +2105,7 @@ found_exit_seg:
         for (int k = 0; k < 5; ++k)
             odr[i].anim_mats[k] = be16(doors[i].anim_mats[k]);
         odr[i].anim_count = doors[i].anim_count;
-        odr[i].pad0 = 0u;
+        odr[i].d2_flags = doors[i].d2_flags;
     }
 
     if (nmatcens > 0u) {
@@ -2120,19 +2151,54 @@ found_exit_seg:
         uint32_t toff = tex_dir_end + m * tex_stride;
         uint32_t poff = toff + 2048u;
         uint8_t flags = 0;
+        uint8_t mflags = 0;
+        int8_t  su_i8 = 0, sv_i8 = 0;
         uint16_t avg = 0;
         extract_material_64(pig, mats[m], m, raw64);
         quantize_64x64_ci4(raw64, pal_rgb, tbuf + toff, (uint16_t *)(tbuf + poff), &flags, &avg);
+        if (tbl && tbl->ntmaps > 0u) {
+            uint16_t mt1 = (uint16_t)(mats[m].tmap1 & 0x3fffu);
+            uint16_t mt2 = (uint16_t)(mats[m].tmap2 & 0x3fffu);
+            uint8_t tf = 0u;
+            int16_t rsu = 0, rsv = 0;
+            if (mt1 < tbl->ntmaps) {
+                tf  |= tbl->tmap_flags[mt1];
+                rsu  = tbl->tmap_slide_u[mt1];
+                rsv  = tbl->tmap_slide_v[mt1];
+            }
+            if (mt2 > 0u && mt2 < tbl->ntmaps) {
+                tf |= tbl->tmap_flags[mt2];
+                if (rsu == 0) rsu = tbl->tmap_slide_u[mt2];
+                if (rsv == 0) rsv = tbl->tmap_slide_v[mt2];
+            }
+            if (tf & 0x01u) mflags |= D64_MAT_LAVA;
+            if (tf & 0x02u) mflags |= D64_MAT_WATER;
+            if (tf & 0x04u) mflags |= D64_MAT_FORCEFIELD;
+            {
+                int32_t su = (int32_t)rsu / 16;
+                int32_t sv = (int32_t)rsv / 16;
+                if (rsu != 0 && su == 0) su = (rsu > 0) ? 1 : -1;
+                if (rsv != 0 && sv == 0) sv = (rsv > 0) ? 1 : -1;
+                if (su < -127) su = -127;
+                if (su >  127) su =  127;
+                if (sv < -127) sv = -127;
+                if (sv >  127) sv =  127;
+                su_i8 = (int8_t)su;
+                sv_i8 = (int8_t)sv;
+            }
+        }
         te[m].texel_off  = be32(toff);
         te[m].tlut_off   = be32(poff);
         te[m].width      = be16(64u);
         te[m].height     = be16(64u);
         te[m].format     = D64_GPU_CI4;
-        te[m].flags      = flags;
+        te[m].flags      = (uint8_t)((flags & (uint8_t)~D64_TEX_MAT_MASK) |
+                                     ((mflags & 7u) << D64_TEX_MAT_SHIFT));
         te[m].avg_color  = be16(avg);
         te[m].anim_count = mats[m].anim_count ? mats[m].anim_count : 1u;
         te[m].anim_ticks = mats[m].anim_ticks ? mats[m].anim_ticks : 1u;
-        te[m].pad        = 0u;
+        te[m].slide_u    = su_i8;
+        te[m].slide_v    = sv_i8;
     }
     if (total_mats == (uint16_t)(nmats + 2u)) {
         /* Slot nmats: exterior planet surface (moon01..03.bbm, opaque 64x64 CI4). */
@@ -2154,7 +2220,8 @@ found_exit_seg:
         te[nmats].avg_color  = be16(avg);
         te[nmats].anim_count = 1u;
         te[nmats].anim_ticks = 1u;
-        te[nmats].pad        = 0u;
+        te[nmats].slide_u    = 0;
+        te[nmats].slide_v    = 0;
 
         /* Slot nmats + 1: exterior sky billboard (earth.bbm / sun.bbm, cutout 64x64 CI4). */
         uint16_t sm = (uint16_t)(nmats + 1u);
@@ -2177,7 +2244,8 @@ found_exit_seg:
         te[sm].avg_color  = be16(avg);
         te[sm].anim_count = 1u;
         te[sm].anim_ticks = 1u;
-        te[sm].pad        = 0u;
+        te[sm].slide_u    = 0;
+        te[sm].slide_v    = 0;
     }
     if (total_tex > 672u * 1024u) {
         printf("cook: level %u DTEX exceeds 672 KiB (%u bytes, %u mats)\n",
@@ -2812,7 +2880,8 @@ static void cook_objtex(const d64_pig_t *pig, const objtex_list_t *ot, const uin
         te[i].avg_color  = be16(avg);
         te[i].anim_count = 1u;
         te[i].anim_ticks = 1u;
-        te[i].pad        = 0u;
+        te[i].slide_u    = 0;
+        te[i].slide_v    = 0;
     }
 
     printf("cook: DOBJ bank %u/%u real 32x32 CI4 POF textures (%u bytes = %.1f KiB)\n",
@@ -3491,11 +3560,12 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
             if (mass < 1) mass = 1;
             if (mass > 255) mass = 255;
 
+            uint32_t max_wpn = is_d2 ? D64_WPN_MAX : D64_WPN_COUNT;
             rd[r].hp             = be16((uint16_t)hp);
             rd[r].score          = be16((uint16_t)sc);
             rd[r].mesh_id        = mid;
             rd[r].radius         = (uint8_t)rad;
-            rd[r].weapon_type    = (src->weapon_type >= 0 && src->weapon_type < (int)D64_WPN_COUNT)
+            rd[r].weapon_type    = (src->weapon_type >= 0 && (uint32_t)src->weapon_type < max_wpn)
                                        ? (uint8_t)src->weapon_type : 0u;
             rd[r].n_guns         = (uint8_t)ng;
             rd[r].cloak_type     = src->cloak_type;
@@ -3506,6 +3576,17 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
             rd[r].contains_id    = (src->contains_id >= 0) ? (uint8_t)src->contains_id : 0u;
             rd[r].contains_count = (src->contains_count > 0) ? (uint8_t)src->contains_count : 0u;
             rd[r].contains_prob  = (src->contains_prob > 0) ? (uint8_t)src->contains_prob : 0u;
+            rd[r].weapon_type2   = (is_d2 && src->weapon_type2 >= 0 && (uint32_t)src->weapon_type2 < max_wpn)
+                                       ? (uint8_t)src->weapon_type2 : 0xffu;
+            rd[r].d2_flags       = 0u;
+            if (is_d2) {
+                if (src->companion)    rd[r].d2_flags |= D64_ROB_D2_COMPANION;
+                if (src->thief)        rd[r].d2_flags |= D64_ROB_D2_THIEF;
+                if (src->kamikaze)     rd[r].d2_flags |= D64_ROB_D2_KAMIKAZE;
+                if (src->energy_drain) rd[r].d2_flags |= D64_ROB_D2_EDRAIN;
+            }
+            rd[r].energy_blobs   = is_d2 ? src->energy_blobs : 0u;
+            rd[r].pad0           = 0u;
             for (int d = 0; d < 5; ++d) {
                 int32_t fov = src->fov[d] >> 2;
                 if (fov < -16384) fov = -16384;
@@ -3573,6 +3654,10 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
             }
             rd[r].gun_pts[0][0] = bes16(16);  rd[r].gun_pts[0][1] = 0; rd[r].gun_pts[0][2] = bes16(24);
             rd[r].gun_pts[1][0] = bes16(-16); rd[r].gun_pts[1][1] = 0; rd[r].gun_pts[1][2] = bes16(24);
+            rd[r].weapon_type2  = 0xffu;
+            rd[r].d2_flags      = 0u;
+            rd[r].energy_blobs  = 0u;
+            rd[r].pad0          = 0u;
         }
     }
 
@@ -3581,24 +3666,27 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
     pack_add(D64_FID_ROBOTS, buf, total);
 }
 
-/* --- Cook Weapon Definition Table (DWPN: 30 entries x 32 B) --- */
+/* --- Cook Weapon Definition Table (DWPN: 30 D1 or up to 64 D2 entries x 32 B) --- */
 static void cook_weapons(const d64_pig_tables_t *tbl)
 {
+    uint32_t wcount = (tbl && tbl->nweapons > D64_WPN_COUNT) ? tbl->nweapons : D64_WPN_COUNT;
+    if (wcount > D64_WPN_MAX)
+        wcount = D64_WPN_MAX;
     uint32_t total = align16((uint32_t)sizeof(d64_wpn_hdr_t) +
-                             D64_WPN_COUNT * (uint32_t)sizeof(d64_wpn_def_t));
+                             wcount * (uint32_t)sizeof(d64_wpn_def_t));
     uint8_t *buf = (uint8_t *)calloc(1, total);
     if (!buf) { g_pack_err = 1; return; }
 
     d64_wpn_hdr_t *wh = (d64_wpn_hdr_t *)buf;
     wh->magic       = be32(D64_WPN_MAGIC);
     wh->version     = be32(D64_PACK_VERSION);
-    wh->count       = be16(D64_WPN_COUNT);
+    wh->count       = be16((uint16_t)wcount);
     wh->total_bytes = be32(total);
 
     d64_wpn_def_t *wd = (d64_wpn_def_t *)(buf + sizeof(*wh));
     unsigned real_wpn = 0u;
 
-    for (unsigned w = 0u; w < D64_WPN_COUNT; ++w) {
+    for (unsigned w = 0u; w < wcount; ++w) {
         if (tbl && w < tbl->nweapons &&
             (tbl->weapons[w].strength[0] > 0 || tbl->weapons[w].speed[0] > 0 || tbl->weapons[w].fire_wait > 0)) {
             const d64_pig_weapon_t *src = &tbl->weapons[w];
@@ -3665,7 +3753,7 @@ static void cook_weapons(const d64_pig_tables_t *tbl)
     }
 
     printf("cook: DWPN table %u/%u real defs (%u bytes)\n",
-           real_wpn, (unsigned)D64_WPN_COUNT, total);
+           real_wpn, wcount, total);
     pack_add(D64_FID_WEAPONS, buf, total);
 }
 
@@ -4293,6 +4381,11 @@ int d64_cook_pack_mem(const uint8_t *hog_data, size_t hog_len,
     }
 
     uint32_t level_count = 0u;
+    uint32_t main_level_count = 0u;
+    uint32_t secret_count = 0u;
+    uint8_t secret_entry_lvl[6];
+    memset(secret_entry_lvl, 0xff, sizeof(secret_entry_lvl));
+
     if (!use_synth && have_hog) {
         d64_rdl_mine_t *mine = (d64_rdl_mine_t *)malloc(sizeof(*mine));
         d64_rdl_game_t *game = (d64_rdl_game_t *)malloc(sizeof(*game));
@@ -4313,6 +4406,30 @@ int d64_cook_pack_mem(const uint8_t *hog_data, size_t hog_len,
                     if (cook_level((uint16_t)level_count, &hog, mine, has_game ? game : NULL,
                                    have_pig ? &pig : NULL, pig_tbl, pal_rgb) == 0) {
                         level_count++;
+                    }
+                }
+            }
+            main_level_count = level_count;
+
+            /* Cook Descent 1 Registered secret levels levelS1..S3.rdl (entered from L10, L21, L24). */
+            {
+                static const char *k_d1_secrets[3] = {
+                    "levelS1.rdl", "levelS2.rdl", "levelS3.rdl"
+                };
+                static const uint8_t k_d1_secret_entries[3] = { 9u, 20u, 23u };
+                for (unsigned si = 0u; si < 3u && level_count < D64_MAX_LEVELS; ++si) {
+                    size_t llen = 0u;
+                    const uint8_t *lvl = d64_hog_find(&hog, k_d1_secrets[si], &llen);
+                    if (!lvl || llen == 0u)
+                        continue;
+                    if (d64_rdl_parse_mine(lvl, llen, mine) == 0) {
+                        int has_game = (d64_rdl_parse_game(lvl, llen, game) == 0);
+                        if (cook_level((uint16_t)level_count, &hog, mine, has_game ? game : NULL,
+                                       have_pig ? &pig : NULL, pig_tbl, pal_rgb) == 0) {
+                            secret_entry_lvl[secret_count] = k_d1_secret_entries[si];
+                            secret_count++;
+                            level_count++;
+                        }
                     }
                 }
             }
@@ -4338,6 +4455,9 @@ int d64_cook_pack_mem(const uint8_t *hog_data, size_t hog_len,
             return -1;
         }
         level_count = 1u;
+        main_level_count = 1u;
+        secret_count = 0u;
+        memset(secret_entry_lvl, 0xff, sizeof(secret_entry_lvl));
         free(plvl);
         free(mine);
         free(pig_tbl);
@@ -4390,8 +4510,11 @@ int d64_cook_pack_mem(const uint8_t *hog_data, size_t hog_len,
     mh->level_count = be32(level_count);
     mh->ui_count    = be32(D64_UI_COUNT);
     mh->sfx_count   = be32(D64_SFX_COUNT);
-    mh->flags       = be32((use_synth ? 0u : D64_GAME_FLAG_D1) |
-                           (song_count > 0u ? D64_GAME_FLAG_MIDI : 0u));
+    mh->flags            = be32((use_synth ? 0u : D64_GAME_FLAG_D1) |
+                                (song_count > 0u ? D64_GAME_FLAG_MIDI : 0u));
+    mh->main_level_count = (uint8_t)main_level_count;
+    mh->secret_count     = (uint8_t)secret_count;
+    memcpy(mh->secret_entry_lvl, secret_entry_lvl, sizeof(mh->secret_entry_lvl));
     pack_add(D64_FID_MANIFEST, mbuf, (uint32_t)sizeof(d64_manifest_hdr_t));
 
     if (pack_serialize_mem(out_pack, out_len) != 0)
@@ -4470,6 +4593,449 @@ int d64_patch_rom_mem(const uint8_t *base_rom, size_t base_len,
 
     *out_rom = rom;
     *out_len = padded;
+    return 0;
+}
+
+/* ============================================================================
+ * In-Memory Descent 2 Cooker (docs/formats/d2-ham-pig-snd.md, gmbk-wasm-patcher.md §5)
+ * ============================================================================ */
+
+static int str_eq_ci_cook(const char *a, const char *b)
+{
+    while (*a && *b) {
+        int ca = (*a >= 'A' && *a <= 'Z') ? (*a + ('a' - 'A')) : *a;
+        int cb = (*b >= 'A' && *b <= 'Z') ? (*b + ('a' - 'A')) : *b;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static const char *vfile_basename(const char *p)
+{
+    const char *base = p;
+    if (!p)
+        return "";
+    for (const char *s = p; *s; ++s) {
+        if (*s == '/' || *s == '\\')
+            base = s + 1;
+    }
+    return base;
+}
+
+static const d64_cook_vfile_t *find_vfile_ci(const d64_cook_vfile_t *files, size_t nfiles,
+                                             const char *want_name)
+{
+    if (!files || !want_name || !want_name[0])
+        return NULL;
+    for (size_t i = 0u; i < nfiles; ++i) {
+        if (!files[i].name || !files[i].data || files[i].len == 0u)
+            continue;
+        if (str_eq_ci_cook(vfile_basename(files[i].name), want_name))
+            return &files[i];
+    }
+    return NULL;
+}
+
+static uint32_t parse_d2_mn2(const d64_hog_t *hog,
+                             char names_out[][32], uint32_t max_levels,
+                             char sec_names_out[][32], uint8_t sec_entry_out[6],
+                             uint32_t *out_nsecrets)
+{
+    size_t mlen = 0u;
+    const uint8_t *raw = hog ? d64_hog_find(hog, "d2.mn2", &mlen) : NULL;
+    if (out_nsecrets)
+        *out_nsecrets = 0u;
+    if (sec_entry_out)
+        memset(sec_entry_out, 0xff, 6u);
+    if (!raw || mlen == 0u)
+        return 0u;
+
+    uint32_t want = 0u, got = 0u;
+    uint32_t want_sec = 0u, got_sec = 0u;
+    int section = 0; /* 0=header, 1=levels, 2=secrets */
+    const char *p = (const char *)raw;
+    const char *end = p + mlen;
+
+    while (p < end) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *le = nl ? nl : end;
+        const char *s = p;
+        while (s < le && (*s == ' ' || *s == '\t')) s++;
+        size_t len = (size_t)(le - s);
+        while (len > 0u && (s[len - 1u] == '\r' || s[len - 1u] == ' ' || s[len - 1u] == '\t'))
+            len--;
+        p = nl ? nl + 1 : end;
+
+        if (len == 0u || s[0] == ';')
+            continue;
+        if (len >= 10u && strncmp(s, "num_levels", 10) == 0) {
+            const char *eq = (const char *)memchr(s, '=', len);
+            if (eq) {
+                long v = strtol(eq + 1, NULL, 10);
+                if (v > 0) {
+                    want = (uint32_t)v;
+                    if (want > max_levels) want = max_levels;
+                    section = 1;
+                }
+            }
+            continue;
+        }
+        if (len >= 11u && strncmp(s, "num_secrets", 11) == 0) {
+            const char *eq = (const char *)memchr(s, '=', len);
+            if (eq) {
+                long v = strtol(eq + 1, NULL, 10);
+                if (v > 0) {
+                    want_sec = (uint32_t)v;
+                    if (want_sec > 6u) want_sec = 6u;
+                    section = 2;
+                }
+            }
+            continue;
+        }
+
+        if (section == 1 && got < want && got < max_levels) {
+            size_t flen = len;
+            for (size_t k = 0u; k < flen; ++k) {
+                if (s[k] == ',' || s[k] == ';' || s[k] == ' ' || s[k] == '\t') {
+                    flen = k;
+                    break;
+                }
+            }
+            if (flen > 0u && flen < 32u) {
+                memcpy(names_out[got], s, flen);
+                names_out[got][flen] = '\0';
+                got++;
+            }
+        } else if (section == 2 && got_sec < want_sec && got_sec < 6u) {
+            const char *comma = (const char *)memchr(s, ',', len);
+            size_t flen = comma ? (size_t)(comma - s) : len;
+            while (flen > 0u && (s[flen - 1u] == ' ' || s[flen - 1u] == '\t'))
+                flen--;
+            if (flen > 0u && flen < 32u) {
+                uint8_t entry_idx = 0xffu;
+                if (comma) {
+                    long ev = strtol(comma + 1, NULL, 10);
+                    if (ev >= 1 && ev <= 32)
+                        entry_idx = (uint8_t)(ev - 1);
+                }
+                if (sec_names_out) {
+                    memcpy(sec_names_out[got_sec], s, flen);
+                    sec_names_out[got_sec][flen] = '\0';
+                }
+                if (sec_entry_out)
+                    sec_entry_out[got_sec] = entry_idx;
+                got_sec++;
+            }
+        }
+    }
+    if (out_nsecrets)
+        *out_nsecrets = got_sec;
+    return got;
+}
+
+typedef struct {
+    char      name[32];
+    d64_pig_t pig;
+    int       valid;
+} d2_pig_cache_entry_t;
+
+static const d64_pig_t *d2_get_planet_pig_mem(const d64_cook_vfile_t *files, size_t nfiles,
+                                              const char *pal_name,
+                                              const d64_pig_tables_t *tbl,
+                                              d2_pig_cache_entry_t cache[8], unsigned *ncache,
+                                              const d64_pig_t *fallback_pig)
+{
+    if (!pal_name || !pal_name[0])
+        return fallback_pig;
+    char pig_fname[32];
+    size_t i = 0u;
+    while (pal_name[i] && pal_name[i] != '.' && i + 5u < sizeof(pig_fname)) {
+        pig_fname[i] = pal_name[i];
+        i++;
+    }
+    memcpy(pig_fname + i, ".PIG", 5u);
+
+    for (unsigned c = 0u; c < *ncache; ++c) {
+        if (str_eq_ci_cook(cache[c].name, pig_fname))
+            return cache[c].valid ? &cache[c].pig : fallback_pig;
+    }
+
+    if (*ncache < 8u) {
+        d2_pig_cache_entry_t *ent = &cache[(*ncache)++];
+        memset(ent, 0, sizeof(*ent));
+        snprintf(ent->name, sizeof(ent->name), "%s", pig_fname);
+        const d64_cook_vfile_t *vf = find_vfile_ci(files, nfiles, pig_fname);
+        if (vf &&
+            d64_pig_open_mem(vf->data, vf->len, &ent->pig) == 0 &&
+            d64_pig_attach_ham_textures(&ent->pig, tbl) == 0) {
+            ent->valid = 1;
+            printf("cook: loaded D2 planet PIG %s (%u bitmaps)\n", pig_fname, (unsigned)ent->pig.nbitmaps);
+            return &ent->pig;
+        }
+        d64_pig_close(&ent->pig);
+    }
+    return fallback_pig;
+}
+
+int d64_cook_pack_d2_mem(const d64_cook_vfile_t *files, size_t nfiles,
+                         const uint8_t *gmbk_data, size_t gmbk_len,
+                         uint8_t **out_pack, size_t *out_len,
+                         d64_cook_info_t *info)
+{
+    if (out_pack) *out_pack = NULL;
+    if (out_len)  *out_len  = 0u;
+    if (info)     memset(info, 0, sizeof(*info));
+    if (!out_pack || !out_len || !files || nfiles == 0u)
+        return -1;
+
+    pack_reset();
+
+    const d64_cook_vfile_t *vf_hog = find_vfile_ci(files, nfiles, "DESCENT2.HOG");
+    const d64_cook_vfile_t *vf_ham = find_vfile_ci(files, nfiles, "DESCENT2.HAM");
+    if (!vf_hog || !vf_ham) {
+        fprintf(stderr, "cook: missing required DESCENT2.HOG or DESCENT2.HAM\n");
+        return -1;
+    }
+
+    d64_hog_t hog;
+    memset(&hog, 0, sizeof(hog));
+    if (d64_hog_open_mem(vf_hog->data, vf_hog->len, &hog) != 0) {
+        fprintf(stderr, "cook: failed opening DESCENT2.HOG (%u bytes)\n", (unsigned)vf_hog->len);
+        return -1;
+    }
+
+    d64_pig_tables_t *tbl = (d64_pig_tables_t *)calloc(1, sizeof(*tbl));
+    if (!tbl || d64_ham_parse(vf_ham->data, vf_ham->len, tbl) != 0) {
+        fprintf(stderr, "cook: failed parsing HAM! v3 DESCENT2.HAM (%u bytes)\n", (unsigned)vf_ham->len);
+        free(tbl);
+        d64_hog_close(&hog);
+        return -1;
+    }
+
+    printf("cook: detected Descent 2 Registered HAM! v3 (tmaps=%u sounds=%u vclips=%u eclips=%u wclips=%u robots=%u weapons=%u powerups=%u pofs=%u objbm=%u reactors=%u ship=%d)\n",
+           tbl->ntmaps, tbl->nsounds, tbl->nvclips, tbl->neffects, tbl->nwall_anims,
+           tbl->nrobots, tbl->nweapons, tbl->npowerups, tbl->npofs,
+           tbl->nobj_bitmaps, tbl->nreactors, (int)tbl->player_ship_model);
+
+    uint8_t base_pal[768];
+    make_synth_pal(base_pal);
+    if (d64_pal_load_named_mem(&hog, "groupa.256", base_pal) != 0)
+        (void)d64_pal_load_named_mem(&hog, "default.256", base_pal);
+
+    d2_pig_cache_entry_t pig_cache[8];
+    unsigned npig_cache = 0u;
+    memset(pig_cache, 0, sizeof(pig_cache));
+    const d64_pig_t *groupa_pig = d2_get_planet_pig_mem(files, nfiles, "GROUPA.256", tbl,
+                                                        pig_cache, &npig_cache, NULL);
+    if (!groupa_pig) {
+        fprintf(stderr, "cook: missing or invalid required GROUPA.PIG for Descent 2\n");
+        for (unsigned c = 0u; c < npig_cache; ++c) d64_pig_close(&pig_cache[c].pig);
+        free(tbl);
+        d64_hog_close(&hog);
+        pack_reset();
+        return -1;
+    }
+
+    d64_snd_t snd;
+    memset(&snd, 0, sizeof(snd));
+    int have_snd = 0, is_s22 = 0;
+    const d64_cook_vfile_t *vf_s11 = find_vfile_ci(files, nfiles, "DESCENT2.S11");
+    const d64_cook_vfile_t *vf_s22 = find_vfile_ci(files, nfiles, "DESCENT2.S22");
+    if (vf_s11 && d64_snd_open_mem(vf_s11->data, vf_s11->len, &snd) == 0) {
+        have_snd = 1;
+        printf("cook: opened DESCENT2.S11 (%u DSND samples @ 11025 Hz)\n", (unsigned)snd.nsounds);
+    } else if (vf_s22 && d64_snd_open_mem(vf_s22->data, vf_s22->len, &snd) == 0) {
+        have_snd = 1;
+        is_s22 = 1;
+        printf("cook: opened DESCENT2.S22 (%u DSND samples @ 22050 Hz, 2:1 downsample)\n", (unsigned)snd.nsounds);
+    }
+
+    char mn2_names[D64_MAX_LEVELS][32];
+    char sec_names[6][32];
+    uint8_t parsed_sec_entry[6];
+    uint32_t n_sec = 0u;
+    uint32_t n_mn2 = parse_d2_mn2(&hog, mn2_names, D64_MAX_LEVELS,
+                                  sec_names, parsed_sec_entry, &n_sec);
+    if (n_mn2 == 0u) {
+        /* Fallback canonical 24 main campaign .rl2 filenames */
+        static const char k_sets[6] = { 'a', 'b', 'c', 'd', 'e', 'f' };
+        for (uint32_t s = 0u; s < 6u && n_mn2 < D64_MAX_LEVELS; ++s) {
+            for (uint32_t m = 1u; m <= 4u && n_mn2 < D64_MAX_LEVELS; ++m)
+                snprintf(mn2_names[n_mn2++], 32, "d2lev%c-%u.rl2", k_sets[s], m);
+        }
+    }
+    if (n_sec == 0u) {
+        static const char k_sets[6] = { 'a', 'b', 'c', 'd', 'e', 'f' };
+        static const uint8_t k_def_entry[6] = { 0u, 4u, 8u, 12u, 16u, 20u };
+        for (uint32_t s = 0u; s < 6u; ++s) {
+            snprintf(sec_names[s], sizeof(sec_names[s]), "d2lev%c-s.rl2", k_sets[s]);
+            parsed_sec_entry[s] = k_def_entry[s];
+        }
+        n_sec = 6u;
+    }
+
+    uint8_t used_robots[D64_MAX_ROBOT_TYPES];
+    uint8_t used_reactors[D64_MAX_REACTORS];
+    memset(used_robots, 0, sizeof(used_robots));
+    memset(used_reactors, 0, sizeof(used_reactors));
+    used_reactors[0] = 1u;
+
+    uint32_t level_count = 0u;
+    uint32_t main_level_count = 0u;
+    uint32_t secret_count = 0u;
+    uint8_t secret_entry_lvl[6];
+    memset(secret_entry_lvl, 0xff, sizeof(secret_entry_lvl));
+
+    d64_rdl_mine_t *mine = (d64_rdl_mine_t *)malloc(sizeof(*mine));
+    d64_rdl_game_t *game = (d64_rdl_game_t *)malloc(sizeof(*game));
+    if (mine && game) {
+        for (uint32_t pass = 0u; pass < 2u; ++pass) {
+            uint32_t count_this = (pass == 0u) ? n_mn2 : n_sec;
+            if (pass == 1u)
+                main_level_count = level_count;
+            for (uint32_t li = 0u; li < count_this && level_count < D64_MAX_LEVELS; ++li) {
+                const char *fname = (pass == 0u) ? mn2_names[li] : sec_names[li];
+                size_t llen = 0u;
+                const uint8_t *lvl = d64_hog_find(&hog, fname, &llen);
+                if (!lvl || llen == 0u)
+                    continue;
+                if (d64_rdl_parse_mine(lvl, llen, mine) != 0) {
+                    printf("cook: WARNING failed parsing RL2 mine %s\n", fname);
+                    continue;
+                }
+                int has_game = (d64_rdl_parse_game(lvl, llen, game) == 0);
+                if (has_game) {
+                    for (uint16_t oi = 0u; oi < game->nobjects; ++oi) {
+                        const d64_rdl_object_t *o = &game->objects[oi];
+                        if (o->type == D64_RDL_OBJ_ROBOT) {
+                            if (o->id < D64_MAX_ROBOT_TYPES)
+                                used_robots[o->id] = 1u;
+                            if (o->contains_type == D64_RDL_OBJ_ROBOT &&
+                                o->contains_id < D64_MAX_ROBOT_TYPES)
+                                used_robots[o->contains_id] = 1u;
+                        } else if (o->type == D64_RDL_OBJ_CNTRLCEN) {
+                            if (o->id < D64_MAX_REACTORS)
+                                used_reactors[o->id] = 1u;
+                        }
+                    }
+                    for (uint16_t mi = 0u; mi < game->nmatcens; ++mi) {
+                        for (unsigned b = 0u; b < 32u; ++b) {
+                            if ((game->matcens[mi].robot_flags & (1u << b)) && b < D64_MAX_ROBOT_TYPES)
+                                used_robots[b] = 1u;
+                            if ((game->matcens[mi].robot_flags_hi & (1u << b)) && (b + 32u) < D64_MAX_ROBOT_TYPES)
+                                used_robots[b + 32u] = 1u;
+                        }
+                    }
+                }
+
+                uint8_t lvl_pal[768];
+                memcpy(lvl_pal, base_pal, sizeof(lvl_pal));
+                if (mine->palette_name[0]) {
+                    if (d64_pal_load_named_mem(&hog, mine->palette_name, lvl_pal) != 0)
+                        memcpy(lvl_pal, base_pal, sizeof(lvl_pal));
+                }
+                const d64_pig_t *lvl_pig = d2_get_planet_pig_mem(files, nfiles, mine->palette_name, tbl,
+                                                                 pig_cache, &npig_cache, groupa_pig);
+                if (cook_level((uint16_t)level_count, &hog, mine, has_game ? game : NULL,
+                               lvl_pig, tbl, lvl_pal) == 0) {
+                    if (pass == 1u && secret_count < 6u) {
+                        secret_entry_lvl[secret_count] = parsed_sec_entry[li];
+                        secret_count++;
+                    }
+                    level_count++;
+                }
+            }
+        }
+    }
+    free(mine);
+    free(game);
+
+    /* Also mark any robot spawned by contains_type == ROBOT on an already-used robot archetype. */
+    for (unsigned r = 0u; r < tbl->nrobots && r < D64_MAX_ROBOT_TYPES; ++r) {
+        if (used_robots[r] && tbl->robots[r].contains_type == (int8_t)D64_RDL_OBJ_ROBOT &&
+            tbl->robots[r].contains_id >= 0 && (uint32_t)tbl->robots[r].contains_id < D64_MAX_ROBOT_TYPES) {
+            used_robots[(uint32_t)tbl->robots[r].contains_id] = 1u;
+        }
+    }
+
+    if (level_count == 0u) {
+        fprintf(stderr, "cook: D2 produced 0 levels\n");
+        if (have_snd) d64_snd_close(&snd);
+        for (unsigned c = 0u; c < npig_cache; ++c) d64_pig_close(&pig_cache[c].pig);
+        free(tbl);
+        d64_hog_close(&hog);
+        pack_reset();
+        return -1;
+    }
+
+    uint8_t  robot_mesh_slot[D64_ROB_MAX];
+    uint8_t  reactor_mesh_slot[D64_MAX_REACTORS];
+    uint32_t reactor_mesh_base = 0u;
+    uint32_t pof_ok = 0u, real_sfx = 0u, song_count = 0u;
+
+    cook_meshes(groupa_pig, tbl, base_pal, 1, used_robots, used_reactors,
+                robot_mesh_slot, reactor_mesh_slot, &reactor_mesh_base, &pof_ok);
+    cook_sprites(groupa_pig, tbl, base_pal);
+    cook_robots(tbl, 1, robot_mesh_slot);
+    cook_weapons(tbl);
+    cook_ui_and_briefing(&hog);
+    cook_sfx(NULL, tbl, have_snd ? &snd : NULL, is_s22, &real_sfx);
+
+    {
+        uint8_t *midd = NULL, *midb = NULL;
+        size_t midd_len = 0u, midb_len = 0u;
+        if (d64_midi_cook_hog(&hog, gmbk_data, gmbk_len, 0,
+                              &midd, &midd_len, &midb, &midb_len, &song_count) == 0 &&
+            midd && midb && midd_len > 0u && midb_len > 0u) {
+            printf("cook: MIDI bank %u songs (MIDD=%uB MIDB=%uB)\n",
+                   song_count, (unsigned)midd_len, (unsigned)midb_len);
+            pack_add(D64_FID_MIDD, midd, (uint32_t)midd_len);
+            pack_add(D64_FID_MIDB, midb, (uint32_t)midb_len);
+        } else {
+            free(midd);
+            free(midb);
+        }
+    }
+
+    uint32_t tex_count = tbl->ntmaps;
+    if (have_snd) d64_snd_close(&snd);
+    for (unsigned c = 0u; c < npig_cache; ++c)
+        d64_pig_close(&pig_cache[c].pig);
+    free(tbl);
+    d64_hog_close(&hog);
+
+    uint8_t *mbuf = (uint8_t *)calloc(1, sizeof(d64_manifest_hdr_t));
+    if (!mbuf) {
+        pack_reset();
+        return -1;
+    }
+    d64_manifest_hdr_t *mh = (d64_manifest_hdr_t *)mbuf;
+    mh->magic             = be32(D64_FTAB_MAGIC);
+    mh->version           = be32(D64_PACK_VERSION);
+    mh->level_count       = be32(level_count);
+    mh->ui_count          = be32(D64_UI_COUNT);
+    mh->sfx_count         = be32(D64_SFX_COUNT);
+    mh->flags             = be32(D64_GAME_FLAG_D2 | (song_count > 0u ? D64_GAME_FLAG_MIDI : 0u));
+    mh->reactor_mesh_base = be32(reactor_mesh_base);
+    memcpy(mh->reactor_meshes, reactor_mesh_slot, sizeof(mh->reactor_meshes));
+    mh->main_level_count  = (uint8_t)main_level_count;
+    mh->secret_count      = (uint8_t)secret_count;
+    memcpy(mh->secret_entry_lvl, secret_entry_lvl, sizeof(mh->secret_entry_lvl));
+    pack_add(D64_FID_MANIFEST, mbuf, (uint32_t)sizeof(d64_manifest_hdr_t));
+
+    if (pack_serialize_mem(out_pack, out_len) != 0)
+        return -1;
+
+    if (info) {
+        info->edition     = D64_EDITION_D2_REG;
+        info->level_count = level_count;
+        info->pof_count   = pof_ok;
+        info->tex_count   = tex_count;
+        info->sfx_count   = real_sfx;
+        info->song_count  = song_count;
+        info->pack_bytes  = (uint32_t)(*out_len);
+    }
     return 0;
 }
 
@@ -4565,338 +5131,83 @@ static int find_data_files(const char *dir, char hog_out[512], char pig_out[512]
            find_file_ci(dir, "DESCENT.PIG", pig_out);
 }
 
-static uint32_t parse_d2_mn2(const d64_hog_t *hog, char names_out[][32], uint32_t max_levels)
-{
-    size_t mlen = 0u;
-    const uint8_t *raw = hog ? d64_hog_find(hog, "d2.mn2", &mlen) : NULL;
-    if (!raw || mlen == 0u)
-        return 0u;
-
-    uint32_t want = 0u, got = 0u;
-    int in_levels = 0;
-    const char *p = (const char *)raw;
-    const char *end = p + mlen;
-
-    while (p < end && got < max_levels) {
-        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
-        const char *le = nl ? nl : end;
-        const char *s = p;
-        while (s < le && (*s == ' ' || *s == '\t')) s++;
-        size_t len = (size_t)(le - s);
-        while (len > 0u && (s[len - 1u] == '\r' || s[len - 1u] == ' ' || s[len - 1u] == '\t'))
-            len--;
-        p = nl ? nl + 1 : end;
-
-        if (len == 0u || s[0] == ';')
-            continue;
-        if (!in_levels) {
-            if (len >= 10u && strncmp(s, "num_levels", 10) == 0) {
-                const char *eq = (const char *)memchr(s, '=', len);
-                if (eq) {
-                    long v = strtol(eq + 1, NULL, 10);
-                    if (v > 0) {
-                        want = (uint32_t)v;
-                        if (want > max_levels) want = max_levels;
-                        in_levels = 1;
-                    }
-                }
-            }
-        } else {
-            if (len >= 11u && strncmp(s, "num_secrets", 11) == 0)
-                break;
-            size_t flen = len;
-            for (size_t k = 0u; k < flen; ++k) {
-                if (s[k] == ',' || s[k] == ';' || s[k] == ' ' || s[k] == '\t') {
-                    flen = k;
-                    break;
-                }
-            }
-            if (flen > 0u && flen < 32u) {
-                memcpy(names_out[got], s, flen);
-                names_out[got][flen] = '\0';
-                got++;
-                if (got >= want)
-                    break;
-            }
-        }
-    }
-    return got;
-}
-
-typedef struct {
-    char      name[32];
-    d64_pig_t pig;
-    int       valid;
-} d2_pig_cache_entry_t;
-
-static int str_eq_ci_cook(const char *a, const char *b)
-{
-    while (*a && *b) {
-        int ca = (*a >= 'A' && *a <= 'Z') ? (*a + ('a' - 'A')) : *a;
-        int cb = (*b >= 'A' && *b <= 'Z') ? (*b + ('a' - 'A')) : *b;
-        if (ca != cb) return 0;
-        a++; b++;
-    }
-    return *a == '\0' && *b == '\0';
-}
-
-static const d64_pig_t *d2_get_planet_pig(const char *data_dir, const char *pal_name,
-                                          const d64_pig_tables_t *tbl,
-                                          d2_pig_cache_entry_t cache[8], unsigned *ncache,
-                                          const d64_pig_t *fallback_pig)
-{
-    if (!pal_name || !pal_name[0])
-        return fallback_pig;
-    char pig_fname[32];
-    size_t i = 0u;
-    while (pal_name[i] && pal_name[i] != '.' && i + 5u < sizeof(pig_fname)) {
-        pig_fname[i] = pal_name[i];
-        i++;
-    }
-    memcpy(pig_fname + i, ".PIG", 5u);
-
-    for (unsigned c = 0u; c < *ncache; ++c) {
-        if (str_eq_ci_cook(cache[c].name, pig_fname))
-            return cache[c].valid ? &cache[c].pig : fallback_pig;
-    }
-
-    if (*ncache < 8u) {
-        d2_pig_cache_entry_t *ent = &cache[(*ncache)++];
-        memset(ent, 0, sizeof(*ent));
-        snprintf(ent->name, sizeof(ent->name), "%s", pig_fname);
-        char fpath[512];
-        if (find_file_ci(data_dir, pig_fname, fpath) &&
-            d64_pig_open(fpath, &ent->pig) == 0 &&
-            d64_pig_attach_ham_textures(&ent->pig, tbl) == 0) {
-            ent->valid = 1;
-            printf("cook: loaded D2 planet PIG %s (%u bitmaps)\n", pig_fname, (unsigned)ent->pig.nbitmaps);
-            return &ent->pig;
-        }
-        d64_pig_close(&ent->pig);
-    }
-    return fallback_pig;
-}
-
 static int cook_d2_dir(const char *data_dir, const char *hog_path, const char *ham_path,
                        const uint8_t *gmbk_data, size_t gmbk_len,
                        uint8_t **out_pack, size_t *out_len, d64_cook_info_t *info)
 {
-    if (out_pack) *out_pack = NULL;
-    if (out_len)  *out_len  = 0u;
-    if (info)     memset(info, 0, sizeof(*info));
+    d64_cook_vfile_t vfiles[10];
+    uint8_t *owned[10];
+    size_t nfiles = 0u;
+    memset(vfiles, 0, sizeof(vfiles));
+    memset(owned, 0, sizeof(owned));
 
-    pack_reset();
-
-    d64_hog_t hog;
-    memset(&hog, 0, sizeof(hog));
-    if (d64_hog_open(hog_path, &hog) != 0) {
-        fprintf(stderr, "cook: failed opening %s\n", hog_path);
+    uint8_t *hog_buf = NULL, *ham_buf = NULL;
+    size_t hog_len = 0u, ham_len = 0u;
+    if (read_entire_file(hog_path, &hog_buf, &hog_len) != 0) {
+        fprintf(stderr, "cook: failed reading %s\n", hog_path);
         return -1;
     }
+    owned[nfiles] = hog_buf;
+    vfiles[nfiles].name = "DESCENT2.HOG";
+    vfiles[nfiles].data = hog_buf;
+    vfiles[nfiles].len  = hog_len;
+    nfiles++;
 
-    uint8_t *ham_buf = NULL;
-    size_t ham_len = 0u;
     if (read_entire_file(ham_path, &ham_buf, &ham_len) != 0) {
         fprintf(stderr, "cook: failed reading %s\n", ham_path);
-        d64_hog_close(&hog);
+        free(hog_buf);
         return -1;
     }
+    owned[nfiles] = ham_buf;
+    vfiles[nfiles].name = "DESCENT2.HAM";
+    vfiles[nfiles].data = ham_buf;
+    vfiles[nfiles].len  = ham_len;
+    nfiles++;
 
-    d64_pig_tables_t *tbl = (d64_pig_tables_t *)calloc(1, sizeof(*tbl));
-    if (!tbl || d64_ham_parse(ham_buf, ham_len, tbl) != 0) {
-        fprintf(stderr, "cook: failed parsing HAM! v3 %s\n", ham_path);
-        free(tbl);
-        free(ham_buf);
-        d64_hog_close(&hog);
-        return -1;
-    }
-
-    printf("cook: detected Descent 2 Registered HAM! v3 (tmaps=%u sounds=%u vclips=%u eclips=%u wclips=%u robots=%u weapons=%u powerups=%u pofs=%u objbm=%u reactors=%u ship=%d)\n",
-           tbl->ntmaps, tbl->nsounds, tbl->nvclips, tbl->neffects, tbl->nwall_anims,
-           tbl->nrobots, tbl->nweapons, tbl->npowerups, tbl->npofs,
-           tbl->nobj_bitmaps, tbl->nreactors, (int)tbl->player_ship_model);
-
-    uint8_t base_pal[768];
-    make_synth_pal(base_pal);
-    if (d64_pal_load_named_mem(&hog, "groupa.256", base_pal) != 0)
-        (void)d64_pal_load_named_mem(&hog, "default.256", base_pal);
-
-    d2_pig_cache_entry_t pig_cache[8];
-    unsigned npig_cache = 0u;
-    memset(pig_cache, 0, sizeof(pig_cache));
-    const d64_pig_t *groupa_pig = d2_get_planet_pig(data_dir, "GROUPA.256", tbl,
-                                                    pig_cache, &npig_cache, NULL);
-
-    d64_snd_t snd;
-    memset(&snd, 0, sizeof(snd));
-    int have_snd = 0, is_s22 = 0;
-    char snd_path[512];
-    if (find_file_ci(data_dir, "DESCENT2.S11", snd_path) && d64_snd_open(snd_path, &snd) == 0) {
-        have_snd = 1;
-        printf("cook: opened %s (%u DSND samples @ 11025 Hz)\n", snd_path, (unsigned)snd.nsounds);
-    } else if (find_file_ci(data_dir, "DESCENT2.S22", snd_path) && d64_snd_open(snd_path, &snd) == 0) {
-        have_snd = 1;
-        is_s22 = 1;
-        printf("cook: opened %s (%u DSND samples @ 22050 Hz, 2:1 downsample)\n", snd_path, (unsigned)snd.nsounds);
-    }
-
-    char mn2_names[D64_MAX_LEVELS][32];
-    uint32_t n_mn2 = parse_d2_mn2(&hog, mn2_names, D64_MAX_LEVELS);
-    if (n_mn2 == 0u) {
-        /* Fallback canonical 24 main campaign .rl2 filenames */
-        static const char k_sets[6] = { 'a', 'b', 'c', 'd', 'e', 'f' };
-        for (uint32_t s = 0u; s < 6u && n_mn2 < D64_MAX_LEVELS; ++s) {
-            for (uint32_t m = 1u; m <= 4u && n_mn2 < D64_MAX_LEVELS; ++m)
-                snprintf(mn2_names[n_mn2++], 32, "d2lev%c-%u.rl2", k_sets[s], m);
+    char fpath[512];
+    if (find_file_ci(data_dir, "DESCENT2.S11", fpath)) {
+        uint8_t *sb = NULL;
+        size_t sl = 0u;
+        if (read_entire_file(fpath, &sb, &sl) == 0) {
+            owned[nfiles] = sb;
+            vfiles[nfiles].name = "DESCENT2.S11";
+            vfiles[nfiles].data = sb;
+            vfiles[nfiles].len  = sl;
+            nfiles++;
+        }
+    } else if (find_file_ci(data_dir, "DESCENT2.S22", fpath)) {
+        uint8_t *sb = NULL;
+        size_t sl = 0u;
+        if (read_entire_file(fpath, &sb, &sl) == 0) {
+            owned[nfiles] = sb;
+            vfiles[nfiles].name = "DESCENT2.S22";
+            vfiles[nfiles].data = sb;
+            vfiles[nfiles].len  = sl;
+            nfiles++;
         }
     }
 
-    uint8_t used_robots[D64_MAX_ROBOT_TYPES];
-    uint8_t used_reactors[D64_MAX_REACTORS];
-    memset(used_robots, 0, sizeof(used_robots));
-    memset(used_reactors, 0, sizeof(used_reactors));
-    used_reactors[0] = 1u;
-
-    uint32_t level_count = 0u;
-    d64_rdl_mine_t *mine = (d64_rdl_mine_t *)malloc(sizeof(*mine));
-    d64_rdl_game_t *game = (d64_rdl_game_t *)malloc(sizeof(*game));
-    if (mine && game) {
-        for (uint32_t li = 0u; li < n_mn2; ++li) {
-            size_t llen = 0u;
-            const uint8_t *lvl = d64_hog_find(&hog, mn2_names[li], &llen);
-            if (!lvl || llen == 0u)
-                continue;
-            if (d64_rdl_parse_mine(lvl, llen, mine) != 0) {
-                printf("cook: WARNING failed parsing RL2 mine %s\n", mn2_names[li]);
-                continue;
-            }
-            int has_game = (d64_rdl_parse_game(lvl, llen, game) == 0);
-            if (has_game) {
-                for (uint16_t oi = 0u; oi < game->nobjects; ++oi) {
-                    const d64_rdl_object_t *o = &game->objects[oi];
-                    if (o->type == D64_RDL_OBJ_ROBOT) {
-                        if (o->id < D64_MAX_ROBOT_TYPES)
-                            used_robots[o->id] = 1u;
-                        if (o->contains_type == D64_RDL_OBJ_ROBOT &&
-                            o->contains_id < D64_MAX_ROBOT_TYPES)
-                            used_robots[o->contains_id] = 1u;
-                    } else if (o->type == D64_RDL_OBJ_CNTRLCEN) {
-                        if (o->id < D64_MAX_REACTORS)
-                            used_reactors[o->id] = 1u;
-                    }
-                }
-                for (uint16_t mi = 0u; mi < game->nmatcens; ++mi) {
-                    for (unsigned b = 0u; b < 32u; ++b) {
-                        if ((game->matcens[mi].robot_flags & (1u << b)) && b < D64_MAX_ROBOT_TYPES)
-                            used_robots[b] = 1u;
-                        if ((game->matcens[mi].robot_flags_hi & (1u << b)) && (b + 32u) < D64_MAX_ROBOT_TYPES)
-                            used_robots[b + 32u] = 1u;
-                    }
-                }
-            }
-
-            uint8_t lvl_pal[768];
-            memcpy(lvl_pal, base_pal, sizeof(lvl_pal));
-            if (mine->palette_name[0]) {
-                if (d64_pal_load_named_mem(&hog, mine->palette_name, lvl_pal) != 0)
-                    memcpy(lvl_pal, base_pal, sizeof(lvl_pal));
-            }
-            const d64_pig_t *lvl_pig = d2_get_planet_pig(data_dir, mine->palette_name, tbl,
-                                                         pig_cache, &npig_cache, groupa_pig);
-            if (cook_level((uint16_t)level_count, &hog, mine, has_game ? game : NULL,
-                           lvl_pig, tbl, lvl_pal) == 0) {
-                level_count++;
+    static const char *k_planet_pigs[6] = {
+        "GROUPA.PIG", "WATER.PIG", "FIRE.PIG", "ICE.PIG", "ALIEN1.PIG", "ALIEN2.PIG"
+    };
+    for (unsigned p = 0u; p < 6u && nfiles < 10u; ++p) {
+        if (find_file_ci(data_dir, k_planet_pigs[p], fpath)) {
+            uint8_t *pb = NULL;
+            size_t pl = 0u;
+            if (read_entire_file(fpath, &pb, &pl) == 0) {
+                owned[nfiles] = pb;
+                vfiles[nfiles].name = k_planet_pigs[p];
+                vfiles[nfiles].data = pb;
+                vfiles[nfiles].len  = pl;
+                nfiles++;
             }
         }
     }
-    free(mine);
-    free(game);
 
-    /* Also mark any robot spawned by contains_type == ROBOT on an already-used robot archetype. */
-    for (unsigned r = 0u; r < tbl->nrobots && r < D64_MAX_ROBOT_TYPES; ++r) {
-        if (used_robots[r] && tbl->robots[r].contains_type == (int8_t)D64_RDL_OBJ_ROBOT &&
-            tbl->robots[r].contains_id >= 0 && (uint32_t)tbl->robots[r].contains_id < D64_MAX_ROBOT_TYPES) {
-            used_robots[(uint32_t)tbl->robots[r].contains_id] = 1u;
-        }
-    }
-
-    if (level_count == 0u) {
-        fprintf(stderr, "cook: D2 produced 0 levels\n");
-        if (have_snd) d64_snd_close(&snd);
-        for (unsigned c = 0u; c < npig_cache; ++c) d64_pig_close(&pig_cache[c].pig);
-        free(tbl);
-        free(ham_buf);
-        d64_hog_close(&hog);
-        pack_reset();
-        return -1;
-    }
-
-    uint8_t  robot_mesh_slot[D64_ROB_MAX];
-    uint8_t  reactor_mesh_slot[D64_MAX_REACTORS];
-    uint32_t reactor_mesh_base = 0u;
-    uint32_t pof_ok = 0u, real_sfx = 0u, song_count = 0u;
-
-    cook_meshes(groupa_pig, tbl, base_pal, 1, used_robots, used_reactors,
-                robot_mesh_slot, reactor_mesh_slot, &reactor_mesh_base, &pof_ok);
-    cook_sprites(groupa_pig, tbl, base_pal);
-    cook_robots(tbl, 1, robot_mesh_slot);
-    cook_weapons(tbl);
-    cook_ui_and_briefing(&hog);
-    cook_sfx(NULL, tbl, have_snd ? &snd : NULL, is_s22, &real_sfx);
-
-    {
-        uint8_t *midd = NULL, *midb = NULL;
-        size_t midd_len = 0u, midb_len = 0u;
-        if (d64_midi_cook_hog(&hog, gmbk_data, gmbk_len, 0,
-                              &midd, &midd_len, &midb, &midb_len, &song_count) == 0 &&
-            midd && midb && midd_len > 0u && midb_len > 0u) {
-            printf("cook: MIDI bank %u songs (MIDD=%uB MIDB=%uB)\n",
-                   song_count, (unsigned)midd_len, (unsigned)midb_len);
-            pack_add(D64_FID_MIDD, midd, (uint32_t)midd_len);
-            pack_add(D64_FID_MIDB, midb, (uint32_t)midb_len);
-        } else {
-            free(midd);
-            free(midb);
-        }
-    }
-
-    uint32_t tex_count = tbl->ntmaps;
-    if (have_snd) d64_snd_close(&snd);
-    for (unsigned c = 0u; c < npig_cache; ++c)
-        d64_pig_close(&pig_cache[c].pig);
-    free(tbl);
-    free(ham_buf);
-    d64_hog_close(&hog);
-
-    uint8_t *mbuf = (uint8_t *)calloc(1, sizeof(d64_manifest_hdr_t));
-    if (!mbuf) {
-        pack_reset();
-        return -1;
-    }
-    d64_manifest_hdr_t *mh = (d64_manifest_hdr_t *)mbuf;
-    mh->magic             = be32(D64_FTAB_MAGIC);
-    mh->version           = be32(D64_PACK_VERSION);
-    mh->level_count       = be32(level_count);
-    mh->ui_count          = be32(D64_UI_COUNT);
-    mh->sfx_count         = be32(D64_SFX_COUNT);
-    mh->flags             = be32(D64_GAME_FLAG_D2 | (song_count > 0u ? D64_GAME_FLAG_MIDI : 0u));
-    mh->reactor_mesh_base = be32(reactor_mesh_base);
-    memcpy(mh->reactor_meshes, reactor_mesh_slot, sizeof(mh->reactor_meshes));
-    pack_add(D64_FID_MANIFEST, mbuf, (uint32_t)sizeof(d64_manifest_hdr_t));
-
-    if (pack_serialize_mem(out_pack, out_len) != 0)
-        return -1;
-
-    if (info) {
-        info->edition     = D64_EDITION_D2_REG;
-        info->level_count = level_count;
-        info->pof_count   = pof_ok;
-        info->tex_count   = tex_count;
-        info->sfx_count   = real_sfx;
-        info->song_count  = song_count;
-        info->pack_bytes  = (uint32_t)(*out_len);
-    }
-    return 0;
+    int rc = d64_cook_pack_d2_mem(vfiles, nfiles, gmbk_data, gmbk_len, out_pack, out_len, info);
+    for (size_t i = 0u; i < nfiles; ++i)
+        free(owned[i]);
+    return rc;
 }
 
 int main(int argc, char **argv)

@@ -57,6 +57,7 @@ ENGINE_SRCS := \
 	engine/render/render.c \
 	engine/render/split.c \
 	engine/snd/music.c \
+	engine/snd/sd_wav.c \
 	engine/save/save.c \
 	engine/ui/font.c \
 	engine/ui/front_state.c \
@@ -65,6 +66,7 @@ ENGINE_SRCS := \
 
 HOST_SRCS := $(ENGINE_SRCS) \
 	plat/host/sys.c \
+	plat/host/sd_music.c \
 	plat/host/gpu.c \
 	plat/host/main.c
 
@@ -77,6 +79,7 @@ CART_SRCS := $(ENGINE_SRCS) \
 	plat/n64/fatal.c \
 	plat/n64/fmt-sdk.c \
 	plat/n64/snd.c \
+	plat/n64/sd_music.c \
 	plat/n64/gpu/gpu.c \
 	plat/n64/main.c
 
@@ -172,6 +175,7 @@ N64_LDFLAGS += --wrap _malloc_usable_size_r --wrap _mallinfo_r
 N64_LDFLAGS += --wrap debug_assert_func_f --wrap setvbuf --wrap abort
 N64_LDFLAGS += --wrap printf --wrap fprintf --wrap vprintf --wrap vfprintf --wrap snprintf --wrap vsnprintf --wrap sprintf --wrap vsprintf
 N64_LDFLAGS += --wrap fwrite --wrap fputs --wrap puts --wrap fputc --wrap putchar
+N64_LDFLAGS += --wrap disk_initialize --wrap disk_status --wrap disk_read --wrap disk_write --wrap disk_ioctl --wrap get_fattime
 N64_LDFLAGS += --emit-relocs
 
 N64_ROM_TITLE = "Descent 64"
@@ -248,7 +252,8 @@ $(WASM_OUT): $(WASM_SRCS) $(WASM_HDRS) | provcheck
 	@mkdir -p $(dir $@)
 	$(WASM_CC) $(WASM_CFLAGS) \
 	  -Wl,--no-entry -Wl,--export=wasm_alloc -Wl,--export=wasm_reset -Wl,--export=wasm_patch_rom \
-	  -Wl,--initial-memory=67108864 -Wl,--max-memory=268435456 -Wl,-z,stack-size=1048576 \
+	  -Wl,--export=wasm_d2_clear -Wl,--export=wasm_d2_add_file -Wl,--export=wasm_patch_rom_d2 \
+	  -Wl,--initial-memory=67108864 -Wl,--max-memory=536870912 -Wl,-z,stack-size=1048576 \
 	  -Wl,--allow-undefined -Wl,--gc-sections -Wl,--strip-all \
 	  $(WASM_SRCS) -o $@
 	@ls -lh $@

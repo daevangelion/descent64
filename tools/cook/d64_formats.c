@@ -1086,6 +1086,7 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
                 r->gun_points[g][k] = rd_s32_le(buf + o + 8u + (size_t)g * 12u + (size_t)k * 4u);
         }
         r->weapon_type    = (int8_t)buf[o + 120u];
+        r->weapon_type2   = -1;
         r->contains_id    = (int8_t)buf[o + 122u];
         r->contains_count = (int8_t)buf[o + 123u];
         r->contains_prob  = (int8_t)buf[o + 124u];
@@ -1262,6 +1263,8 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
         out->tmap_flags[i]     = t[0];
         out->tmap_eclip[i]     = rd_s16_le(t + 12u);
         out->tmap_destroyed[i] = rd_s16_le(t + 14u);
+        out->tmap_slide_u[i]   = rd_s16_le(t + 16u);
+        out->tmap_slide_v[i]   = rd_s16_le(t + 18u);
         pos += 20u;
     }
 
@@ -1355,12 +1358,15 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
                 r->gun_points[g][k] = rd_s32_le(p + 4u + (size_t)g * 12u + (size_t)k * 4u);
         }
         r->weapon_type    = (int8_t)p[116u];
+        r->weapon_type2   = (int8_t)p[117u];
         r->n_guns         = (int32_t)p[118u];
         r->contains_id    = (int8_t)p[119u];
         r->contains_count = (int8_t)p[120u];
         r->contains_prob  = (int8_t)p[121u];
         r->contains_type  = (int8_t)p[122u];
+        r->kamikaze       = p[123u];
         r->score_value    = (int32_t)rd_s16_le(p + 124u);
+        r->energy_drain   = p[127u];
         r->lighting       = rd_s32_le(p + 128u);
         r->strength       = rd_s32_le(p + 132u);
         r->mass           = rd_s32_le(p + 136u);
@@ -1373,9 +1379,13 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
             r->rapidfire[d]   = (int8_t)p[264u + (size_t)d];
             r->evade[d]       = (int8_t)p[269u + (size_t)d];
         }
-        r->cloak_type  = p[274u];
-        r->attack_type = p[275u];
-        r->boss_flag   = p[280u];
+        r->cloak_type   = p[274u];
+        r->attack_type  = p[275u];
+        r->boss_flag    = p[280u];
+        r->companion    = p[281u];
+        r->smart_blobs  = p[282u];
+        r->energy_blobs = p[283u];
+        r->thief        = p[284u];
         pos += 480u;
     }
 
@@ -2887,16 +2897,22 @@ int d64_rdl_parse_game(const uint8_t *buf, size_t len, d64_rdl_game_t *out)
                 d64_rdl_trigger_t *t = &out->triggers[out->ntriggers++];
                 t->type = p[0];
                 uint16_t nf = 0u;
-                if (t->type == 0u || t->type == 7u || t->type == 9u)
+                if (t->type == 0u)
                     nf |= D64_RDL_TFLAG_CONTROL_DOORS;
+                else if (t->type == 1u || t->type == 8u || t->type == 10u)
+                    nf |= D64_RDL_TFLAG_CLOSE_DOOR;
                 else if (t->type == 2u)
                     nf |= D64_RDL_TFLAG_MATCEN;
                 else if (t->type == 3u)
                     nf |= D64_RDL_TFLAG_EXIT;
                 else if (t->type == 4u)
                     nf |= D64_RDL_TFLAG_SECRET_EXIT;
-                else if (t->type == 5u || t->type == 11u)
+                else if (t->type == 5u)
                     nf |= D64_RDL_TFLAG_ILLUSION_OFF;
+                else if (t->type == 7u || t->type == 9u || t->type == 11u)
+                    nf |= D64_RDL_TFLAG_UNLOCK_OPEN;
+                else if (t->type == 12u || t->type == 13u)
+                    nf |= D64_RDL_TFLAG_LIGHT_TOGGLE;
                 t->flags = nf;
                 int8_t nl_s = (int8_t)p[2];
                 uint16_t nl = (nl_s > 0) ? (uint16_t)nl_s : 0u;

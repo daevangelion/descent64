@@ -89,11 +89,22 @@ void d64_res_init(void)
         g_res_manifest.flags = d64_be32(mbuf + 20);
         g_res_manifest.reactor_mesh_base = d64_be32(mbuf + 24);
         memcpy(g_res_manifest.reactor_meshes, mbuf + 28, sizeof(g_res_manifest.reactor_meshes));
+        g_res_manifest.main_level_count = mbuf[36];
+        g_res_manifest.secret_count     = mbuf[37];
+        memcpy(g_res_manifest.secret_entry_lvl, mbuf + 38, sizeof(g_res_manifest.secret_entry_lvl));
+        if (g_res_manifest.main_level_count == 0u ||
+            (uint32_t)g_res_manifest.main_level_count > g_res_manifest.level_count) {
+            g_res_manifest.main_level_count = (uint8_t)g_res_manifest.level_count;
+            g_res_manifest.secret_count     = 0u;
+            memset(g_res_manifest.secret_entry_lvl, 0xff, sizeof(g_res_manifest.secret_entry_lvl));
+        }
     }
 
-    log_printf("res: D64F mounted files=%lu levels=%lu ui=%lu sfx=%lu data=%s\n",
+    log_printf("res: D64F mounted files=%lu levels=%lu (main=%u secrets=%u) ui=%lu sfx=%lu data=%s\n",
                (unsigned long)g_res_ftab.count,
                (unsigned long)g_res_manifest.level_count,
+               (unsigned)g_res_manifest.main_level_count,
+               (unsigned)g_res_manifest.secret_count,
                (unsigned long)g_res_manifest.ui_count,
                (unsigned long)g_res_manifest.sfx_count,
                (g_res_manifest.flags & D64_GAME_FLAG_D2)
@@ -277,7 +288,7 @@ void d64_res_material(uint16_t material_id, d64_gpu_material_t *out)
     out->width = e->width;
     out->height = e->height;
     out->format = e->format;
-    out->flags = e->flags;
+    out->flags = (uint8_t)(e->flags & (uint8_t)~D64_TEX_MAT_MASK);
     out->flat = e->avg_color;
 }
 
@@ -309,6 +320,6 @@ void d64_res_obj_material(uint16_t tex_id, d64_gpu_material_t *out)
     out->width = e->width;
     out->height = e->height;
     out->format = e->format;
-    out->flags = e->flags;
+    out->flags = (uint8_t)(e->flags & (uint8_t)~D64_TEX_MAT_MASK);
     out->flat = e->avg_color;
 }

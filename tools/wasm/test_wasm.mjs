@@ -18,6 +18,7 @@ function parseArgs(argv) {
     gmbk: path.join(REPO_ROOT, "web", "gm_bank.bin"),
     hog: null,
     pig: null,
+    d2Dir: null,
     out: null,
     quiet: false,
   };
@@ -29,6 +30,7 @@ function parseArgs(argv) {
     else if (a === "--no-gmbk") opts.gmbk = null;
     else if (a === "--hog" && i + 1 < argv.length) opts.hog = argv[++i];
     else if (a === "--pig" && i + 1 < argv.length) opts.pig = argv[++i];
+    else if (a === "--d2-dir" && i + 1 < argv.length) opts.d2Dir = argv[++i];
     else if (a === "--out" && i + 1 < argv.length) opts.out = argv[++i];
     else if (a === "--quiet") opts.quiet = true;
     else {
@@ -40,24 +42,67 @@ function parseArgs(argv) {
 }
 
 function editionName(code) {
+  if (code === 3) return "Descent 2 Registered";
   if (code === 2) return "Descent 1 Registered";
   if (code === 1) return "Descent 1 Shareware";
   return "Synth Demo";
+}
+
+function loadD2DirFiles(dirPath) {
+  const entries = fs.readdirSync(dirPath);
+  const byLower = new Map();
+  for (const ent of entries) {
+    const full = path.join(dirPath, ent);
+    try {
+      if (fs.statSync(full).isFile()) {
+        byLower.set(ent.toLowerCase(), { name: ent, full });
+      }
+    } catch {
+      // Ignore unreadable entries
+    }
+  }
+
+  const loaded = [];
+  const pick = (canonical, required) => {
+    const hit = byLower.get(canonical.toLowerCase());
+    if (!hit) {
+      if (required) {
+        throw new Error(`Missing required Descent 2 file ${canonical} in ${dirPath}`);
+      }
+      return false;
+    }
+    loaded.push({ name: canonical, bytes: fs.readFileSync(hit.full) });
+    return true;
+  };
+
+  pick("DESCENT2.HOG", true);
+  pick("DESCENT2.HAM", true);
+  if (!pick("DESCENT2.S11", false)) {
+    pick("DESCENT2.S22", false);
+  }
+  pick("GROUPA.PIG", true);
+  for (const planet of ["WATER.PIG", "FIRE.PIG", "ICE.PIG", "ALIEN1.PIG", "ALIEN2.PIG"]) {
+    pick(planet, false);
+  }
+  return loaded;
 }
 
 async function main() {
   const opts = parseArgs(process.argv);
   const wasmBytes = fs.readFileSync(opts.wasm);
   const baseBytes = fs.readFileSync(opts.base);
-  const hogBytes = opts.hog ? fs.readFileSync(opts.hog) : new Uint8Array(0);
-  const pigBytes = opts.pig ? fs.readFileSync(opts.pig) : new Uint8Array(0);
   const gmbkBytes =
     opts.gmbk && fs.existsSync(opts.gmbk)
       ? fs.readFileSync(opts.gmbk)
       : new Uint8Array(0);
 
+  const d2Files = opts.d2Dir ? loadD2DirFiles(opts.d2Dir) : null;
+  const hogBytes = !d2Files && opts.hog ? fs.readFileSync(opts.hog) : new Uint8Array(0);
+  const pigBytes = !d2Files && opts.pig ? fs.readFileSync(opts.pig) : new Uint8Array(0);
+
   let wasmMemory = null;
   const decoder = new TextDecoder("utf-8");
+  const encoder = new TextEncoder();
 
   const { instance } = await WebAssembly.instantiate(wasmBytes, {
     env: {
@@ -72,7 +117,15 @@ async function main() {
     },
   });
 
-  const { memory, wasm_alloc, wasm_reset, wasm_patch_rom } = instance.exports;
+  const {
+    memory,
+    wasm_alloc,
+    wasm_reset,
+    wasm_patch_rom,
+    wasm_d2_clear,
+    wasm_d2_add_file,
+    wasm_patch_rom_d2,
+  } = instance.exports;
   wasmMemory = memory;
 
   const allocAndCopy = (bytes) => {
@@ -83,35 +136,78 @@ async function main() {
     return ptr;
   };
 
+  const allocCString = (str) => {
+    const enc = encoder.encode(str);
+    const ptr = wasm_alloc(enc.length + 1) >>> 0;
+    if (!ptr) throw new Error(`wasm_alloc(${enc.length + 1}) returned NULL`);
+    const view = new Uint8Array(memory.buffer, ptr, enc.length + 1);
+    view.set(enc);
+    view[enc.length] = 0;
+    return ptr;
+  };
+
   wasm_reset();
 
   const basePtr = allocAndCopy(baseBytes);
-  const hogPtr = allocAndCopy(hogBytes);
-  const pigPtr = allocAndCopy(pigBytes);
   const gmbkPtr = allocAndCopy(gmbkBytes);
   const metaPtr = wasm_alloc(16) >>> 0;
   if (!metaPtr) throw new Error("wasm_alloc(16) failed");
 
-  const t0 = performance.now();
-  const rc = wasm_patch_rom(
-    basePtr,
-    baseBytes.length >>> 0,
-    hogPtr,
-    hogBytes.length >>> 0,
-    pigPtr,
-    pigBytes.length >>> 0,
-    gmbkPtr,
-    gmbkBytes.length >>> 0,
-    metaPtr,
-    metaPtr + 4,
-    metaPtr + 8,
-    metaPtr + 12,
-  );
-  const elapsedMs = performance.now() - t0;
+  let rc = -1;
+  let elapsedMs = 0;
 
-  if (rc !== 0) {
-    console.error(`FAIL: wasm_patch_rom returned ${rc}`);
-    process.exit(1);
+  if (d2Files) {
+    wasm_d2_clear();
+    for (const vf of d2Files) {
+      const namePtr = allocCString(vf.name);
+      const dataPtr = allocAndCopy(vf.bytes);
+      const addRc = wasm_d2_add_file(namePtr, dataPtr, vf.bytes.length >>> 0);
+      if (addRc !== 0) {
+        console.error(`FAIL: wasm_d2_add_file(${vf.name}) returned ${addRc}`);
+        process.exit(1);
+      }
+    }
+
+    const t0 = performance.now();
+    rc = wasm_patch_rom_d2(
+      basePtr,
+      baseBytes.length >>> 0,
+      gmbkPtr,
+      gmbkBytes.length >>> 0,
+      metaPtr,
+      metaPtr + 4,
+      metaPtr + 8,
+      metaPtr + 12,
+    );
+    elapsedMs = performance.now() - t0;
+    if (rc !== 0) {
+      console.error(`FAIL: wasm_patch_rom_d2 returned ${rc}`);
+      process.exit(1);
+    }
+  } else {
+    const hogPtr = allocAndCopy(hogBytes);
+    const pigPtr = allocAndCopy(pigBytes);
+
+    const t0 = performance.now();
+    rc = wasm_patch_rom(
+      basePtr,
+      baseBytes.length >>> 0,
+      hogPtr,
+      hogBytes.length >>> 0,
+      pigPtr,
+      pigBytes.length >>> 0,
+      gmbkPtr,
+      gmbkBytes.length >>> 0,
+      metaPtr,
+      metaPtr + 4,
+      metaPtr + 8,
+      metaPtr + 12,
+    );
+    elapsedMs = performance.now() - t0;
+    if (rc !== 0) {
+      console.error(`FAIL: wasm_patch_rom returned ${rc}`);
+      process.exit(1);
+    }
   }
 
   const dv = new DataView(memory.buffer);

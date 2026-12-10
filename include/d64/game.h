@@ -26,41 +26,70 @@ enum {
     D64_BTN_A       = 1u << 15
 };
 
-/* Primary weapons (Descent 1). */
+/* Primary weapons (Descent 1 + Descent 2). */
 enum {
     D64_WP_LASER      = 0u,
     D64_WP_VULCAN     = 1u,
     D64_WP_SPREADFIRE = 2u,
     D64_WP_PLASMA     = 3u,
     D64_WP_FUSION     = 4u,
-    D64_WP_COUNT      = 5u
+    D64_WP_GAUSS      = 5u,
+    D64_WP_HELIX      = 6u,
+    D64_WP_PHOENIX    = 7u,
+    D64_WP_OMEGA      = 8u,
+    D64_WP_D1_COUNT   = 5u,
+    D64_WP_COUNT      = 9u
 };
 
-/* Secondary weapons (Descent 1). */
+/* Secondary weapons (Descent 1 + Descent 2). */
 enum {
-    D64_SEC_CONCUSSION = 0u,
-    D64_SEC_HOMING     = 1u,
-    D64_SEC_PROX       = 2u,
-    D64_SEC_SMART      = 3u,
-    D64_SEC_MEGA       = 4u,
-    D64_SEC_COUNT      = 5u
+    D64_SEC_CONCUSSION  = 0u,
+    D64_SEC_HOMING      = 1u,
+    D64_SEC_PROX        = 2u,
+    D64_SEC_SMART       = 3u,
+    D64_SEC_MEGA        = 4u,
+    D64_SEC_FLASH       = 5u,
+    D64_SEC_GUIDED      = 6u,
+    D64_SEC_SMART_MINE  = 7u,
+    D64_SEC_MERCURY     = 8u,
+    D64_SEC_EARTHSHAKER = 9u,
+    D64_SEC_D1_COUNT    = 5u,
+    D64_SEC_COUNT       = 10u
+};
+
+/* Descent 2 ship system flags (d64_ship_t.d2_flags). */
+enum {
+    D64_D2_AFTERBURNER  = 1u << 0,
+    D64_D2_HEADLIGHT    = 1u << 1,
+    D64_D2_CONVERTER    = 1u << 2,
+    D64_D2_AMMO_RACK    = 1u << 3,
+    D64_D2_HEADLIGHT_ON = 1u << 4
 };
 
 /* Shot visual/behavior kinds. */
 enum {
-    D64_SHOT_LASER      = 0u,
-    D64_SHOT_VULCAN     = 1u,
-    D64_SHOT_SPREAD     = 2u,
-    D64_SHOT_PLASMA     = 3u,
-    D64_SHOT_FUSION     = 4u,
-    D64_SHOT_CONCUSSION = 5u,
-    D64_SHOT_HOMING     = 6u,
-    D64_SHOT_PROX       = 7u,
+    D64_SHOT_LASER        = 0u,
+    D64_SHOT_VULCAN       = 1u,
+    D64_SHOT_SPREAD       = 2u,
+    D64_SHOT_PLASMA       = 3u,
+    D64_SHOT_FUSION       = 4u,
+    D64_SHOT_CONCUSSION   = 5u,
+    D64_SHOT_HOMING       = 6u,
+    D64_SHOT_PROX         = 7u,
     D64_SHOT_SMART        = 8u,
     D64_SHOT_MEGA         = 9u,
     D64_SHOT_ROBOT        = 10u,
     D64_SHOT_FLARE        = 11u,
-    D64_SHOT_SMART_PLASMA = 12u
+    D64_SHOT_SMART_PLASMA = 12u,
+    D64_SHOT_GAUSS        = 13u,
+    D64_SHOT_HELIX        = 14u,
+    D64_SHOT_PHOENIX      = 15u,
+    D64_SHOT_FLASH        = 16u,
+    D64_SHOT_GUIDED       = 17u,
+    D64_SHOT_SMART_MINE   = 18u,
+    D64_SHOT_MERCURY      = 19u,
+    D64_SHOT_EARTHSHAKER  = 20u,
+    D64_SHOT_SHAKER_SUB   = 21u
 };
 
 /* Robot AI states. */
@@ -125,11 +154,18 @@ typedef struct {
     uint8_t  team;         /* 0=blue/solo, 1=red (team anarchy) */
     uint8_t  keys;         /* D64_KEY_BLUE | D64_KEY_GOLD | D64_KEY_RED */
     uint8_t  weapon;       /* D64_WP_* */
-    uint8_t  primary_mask; /* owned primary weapon bitmask */
-    uint8_t  laser_level;  /* 1..4 */
+    uint16_t primary_mask; /* owned primary weapon bitmask (bits 0..8) */
+    uint8_t  laser_level;  /* 1..6 (5..6 = Super Laser) */
     uint8_t  quad_lasers;  /* 0 or 1 */
     uint8_t  sec_weapon;   /* D64_SEC_* */
     uint8_t  sec_ammo[D64_SEC_COUNT];
+    uint8_t  omega_charge;       /* 0..100 */
+    uint8_t  helix_phase;        /* 0..9 (36 deg/shot) */
+    uint8_t  d2_flags;           /* D64_D2_* */
+    uint8_t  afterburner_charge; /* 0..255 */
+    uint8_t  ab_active;          /* 1 while afterburner thrusting */
+    uint8_t  ab_en_accum;        /* fractional recharge energy counter */
+    uint8_t  hl_tick;            /* headlight energy drain tick counter */
     uint8_t  hostages_rescued;
     uint8_t  lava_cd;
     uint8_t  bump_sfx_cd;
@@ -151,8 +187,10 @@ typedef struct {
     uint8_t  homing;     /* 1 = steers toward target */
     uint8_t  arm_ticks;  /* proximity bomb arming delay */
     uint8_t  stuck;      /* 1 = flare stuck to wall */
-    uint8_t  persistent; /* 1 = pierces through robots (Fusion) */
-    uint8_t  last_hit_r; /* last hit robot index (0xFF = none) */
+    uint8_t  persistent;   /* 1 = pierces through robots (Fusion) */
+    uint8_t  last_hit_r;   /* last hit robot index (0xFF = none) */
+    uint8_t  bounces_left; /* Phoenix Cannon wall bounces remaining */
+    uint8_t  is_matter;    /* 1 = matter/missile weapon (for D2 boss gating) */
     uint16_t ttl;
     int16_t  damage;
 } d64_shot_t;
@@ -201,6 +239,13 @@ typedef struct {
     uint16_t boss_tp_cd;     /* boss teleport cooldown ticks */
     uint16_t boss_gate_cd;   /* boss helper gating cooldown ticks */
     uint16_t boss_cloak_timer; /* boss cloak/decloak cycle timer */
+    uint8_t  d2_flags;       /* D64_ROB_D2_* */
+    uint8_t  boss_flag;      /* 0, 1..2 (D1), 21..26 (D2) */
+    uint8_t  blind_ticks;    /* Flash missile stun duration */
+    uint8_t  thief_flee_ticks; /* Thief-Bot flee timer after steal */
+    uint8_t  weapon_toggle;  /* dual-weapon alternating index */
+    uint8_t  energy_blobs;   /* D2 boss energy_blobs burst count */
+    uint16_t guide_goal_seg; /* Guide-Bot current BFS target segment */
 } d64_robot_t;
 
 typedef struct {
@@ -273,6 +318,8 @@ typedef struct {
     uint16_t anim_mats[5];
     uint8_t  anim_count;
     uint8_t  see_through;
+    uint8_t  d2_flags;     /* D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED */
+    uint8_t  pad0;
 } d64_door_t;
 
 typedef struct d64_sfx_ev_s {
@@ -299,6 +346,7 @@ typedef struct {
     uint8_t     winner_slot;
     uint8_t     reactor_destroyed;
     uint8_t     level_complete;
+    uint8_t     secret_exit_taken;
     uint8_t     game_over;
     uint8_t     has_reactor;
     uint8_t     has_boss;
@@ -346,6 +394,13 @@ typedef struct {
     d64_vec3    exit_cam_pos;
     d64_mat3    exit_cam_orient;
     d64_vec3    exit_expl_pos;
+    uint8_t     thief_stolen[8];
+    uint8_t     thief_stolen_count;
+    uint8_t     omega_bolt_ttl;
+    uint16_t    omega_bolt_seg;
+    d64_vec3    omega_bolt_p0;
+    d64_vec3    omega_bolt_p1;
+    uint8_t     seg_light_dim[(D64_MAX_SEGS + 7u) / 8u];
 } d64_game_state_t;
 
 extern d64_options_t g_d64_opts;
@@ -359,6 +414,7 @@ void d64_game_tick_inputs(const d64_level_view_t *lvl, const d64_input_t *inputs
 void d64_game_tick(const d64_level_view_t *lvl, const d64_pad_t *p1, const d64_pad_t *p2);
 void d64_game_predict_player(const d64_level_view_t *lvl, d64_ship_t *ship, const d64_input_t *in);
 void d64_game_notify(const char *msg);
+int  d64_game_use_converter(unsigned player_idx, int max_shields);
 int  d64_los_clear(const d64_level_view_t *lvl, const d64_game_state_t *st,
                    uint16_t seg_a, d64_vec3 pos_a, uint16_t seg_b, d64_vec3 pos_b);
 const d64_game_state_t *d64_game_state(void);
@@ -378,7 +434,8 @@ static inline int d64_door_blocks(const d64_game_state_t *st, uint8_t door_idx)
     if (!st || door_idx == 0xffu || door_idx >= st->ndoors)
         return 0;
     d = &st->doors[door_idx];
-    if (d->wall_type == D64_WALL_OPEN || d->wall_type == D64_WALL_ILLUSION)
+    if (d->wall_type == D64_WALL_OPEN || d->wall_type == D64_WALL_ILLUSION ||
+        d->wall_type == D64_WALL_OVERLAY)
         return 0;
     if (d->state == 0u)
         return 1;

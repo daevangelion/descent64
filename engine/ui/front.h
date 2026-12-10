@@ -69,6 +69,9 @@ typedef struct {
     uint8_t  music_tag;    /* tracks active frontend music to avoid restarts */
     int8_t   load_slot;    /* -1 = new game, 0..4 = load mid-level SRAM slot */
     uint8_t  tally_unlocked_new; /* 1 if completing level unlocked next level */
+    uint8_t  tally_secret_exit;  /* 1 if completing level used a secret exit */
+    uint8_t  secret_return_level;   /* 0xFF = none, else main level index entered from */
+    uint8_t  secret_return_reactor; /* 1 if reactor was already destroyed on secret entry */
     uint8_t  pilot_edit_slot;    /* 0..3 slot being created/renamed */
     uint8_t  pilot_edit_pos;     /* 0..7 cursor index in callsign editor */
     uint8_t  pilot_del_confirm;  /* 0 = none, 1..4 = confirm delete for slot-1 */

@@ -126,6 +126,7 @@ enum {
 #define D64_ROB_COUNT 24u
 #define D64_ROB_MAX   72u
 #define D64_WPN_COUNT 30u
+#define D64_WPN_MAX   64u
 #define D64_COLL_FLAG_LAVA 0x8000u
 
 #define D64_SFX_FLAG_ADPCM 1u
@@ -176,7 +177,9 @@ enum {
     D64_WALL_DOOR      = 2u,
     D64_WALL_ILLUSION  = 3u,
     D64_WALL_OPEN      = 4u,
-    D64_WALL_CLOSED    = 5u
+    D64_WALL_CLOSED    = 5u,
+    D64_WALL_OVERLAY   = 6u,
+    D64_WALL_CLOAKED   = 7u
 };
 
 /* Key & door behavior flags (d64_door_spawn_t.key_flags). */
@@ -189,6 +192,30 @@ enum {
     D64_DOOR_FLAG_REACTOR   = 1u << 5,
     D64_DOOR_FLAG_EXIT_TRIG = 1u << 6,
     D64_DOOR_FLAG_CTRL_TRIG = 1u << 7
+};
+
+/* Extended Descent 2 door/wall flags (d64_door_spawn_t.d2_flags). */
+enum {
+    D64_DOOR_FLAG_FORCEFIELD = 1u << 0,
+    D64_DOOR_FLAG_CLOAKED    = 1u << 1
+};
+
+/* Material surface hazard/behavior flags packed in d64_tex_entry_t.flags bits 4..6. */
+enum {
+    D64_MAT_LAVA       = 1u << 0,
+    D64_MAT_WATER      = 1u << 1,
+    D64_MAT_FORCEFIELD = 1u << 2
+};
+#define D64_TEX_MAT_SHIFT 4u
+#define D64_TEX_MAT_MASK  0x70u
+#define D64_TEX_MAT_FLAGS(te) ((uint8_t)(((te)->flags & D64_TEX_MAT_MASK) >> D64_TEX_MAT_SHIFT))
+
+/* Descent 2 robot archetype flags (d64_rob_def_t.d2_flags). */
+enum {
+    D64_ROB_D2_COMPANION = 1u << 0,
+    D64_ROB_D2_THIEF     = 1u << 1,
+    D64_ROB_D2_KAMIKAZE  = 1u << 2,
+    D64_ROB_D2_EDRAIN    = 1u << 3
 };
 
 /* Entity spawn types & flags (d64_entity_spawn_t). */
@@ -206,10 +233,14 @@ enum {
 
 /* Trigger kinds on door/wall records. */
 enum {
-    D64_TRIG_NONE       = 0u,
-    D64_TRIG_EXIT       = 1u,
-    D64_TRIG_OPEN_DOORS = 2u,
-    D64_TRIG_MATCEN     = 3u
+    D64_TRIG_NONE         = 0u,
+    D64_TRIG_EXIT         = 1u,
+    D64_TRIG_OPEN_DOORS   = 2u,
+    D64_TRIG_MATCEN       = 3u,
+    D64_TRIG_SECRET_EXIT  = 4u,
+    D64_TRIG_CLOSE_DOOR   = 5u, /* D2 trigger_action 1, 8, 10 */
+    D64_TRIG_UNLOCK_OPEN  = 6u, /* D2 trigger_action 7, 9, 11 */
+    D64_TRIG_LIGHT_TOGGLE = 7u  /* D2 trigger_action 12, 13 */
 };
 
 /* Briefing page category (d64_brf_page_t.category). */
@@ -228,10 +259,13 @@ typedef struct {
     uint32_t level_count;
     uint32_t ui_count;
     uint32_t sfx_count;
-    uint32_t flags;             /* bit 0: D1, bit 1: D2, bit 2: MIDI */
-    uint32_t reactor_mesh_base; /* D2: first appended reactor DMSH slot (0 = none) */
-    uint8_t  reactor_meshes[8]; /* D2: DMSH slot for reactor 0..7 (0 = D64_MESH_REACTOR) */
-    uint32_t pad[7];
+    uint32_t flags;               /* bit 0: D1, bit 1: D2, bit 2: MIDI */
+    uint32_t reactor_mesh_base;   /* D2: first appended reactor DMSH slot (0 = none) */
+    uint8_t  reactor_meshes[8];   /* D2: DMSH slot for reactor 0..7 (0 = D64_MESH_REACTOR) */
+    uint8_t  main_level_count;    /* main campaign levels [0 .. main_level_count-1] */
+    uint8_t  secret_count;        /* secret levels [main_level_count .. level_count-1] */
+    uint8_t  secret_entry_lvl[6]; /* 0-based main level containing secret exit (0xFF = unused) */
+    uint32_t pad[5];
 } d64_manifest_hdr_t;
 
 extern char d64_chk_manifest_hdr_size[(sizeof(d64_manifest_hdr_t) == 64u) ? 1 : -1];
@@ -382,7 +416,7 @@ typedef struct {
     int16_t  uv[4][2];     /* 4 RSP texture coordinates (1024 = 1 repeat) */
     uint16_t anim_mats[5]; /* WallAnims DTEX material IDs (0=closed .. anim_count-1=open) */
     uint8_t  anim_count;   /* 1..5 */
-    uint8_t  pad0;
+    uint8_t  d2_flags;     /* D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED */
 } d64_door_spawn_t;
 
 /* Cooked robot materialization center record (12 bytes). */
@@ -425,7 +459,8 @@ typedef struct {
     uint16_t avg_color;
     uint8_t  anim_count; /* 1 = static, 4 = ECLIP animated frames [mid..mid+anim_count-1] */
     uint8_t  anim_ticks; /* ticks per frame @ 30 Hz */
-    uint16_t pad;
+    int8_t   slide_u;    /* D2 UV scroll velocity U (RSP texels/tick) */
+    int8_t   slide_v;    /* D2 UV scroll velocity V (RSP texels/tick) */
 } d64_tex_entry_t;
 
 /* Cooked Entity Mesh Bank (DMSH v2: textured multi-part POFs + submodel tags). */
@@ -517,6 +552,10 @@ typedef struct {
     uint8_t  circle_dist[5];
     uint8_t  rapidfire[5];
     uint8_t  evade[5];
+    uint8_t  weapon_type2; /* 0xff = none, else D2 secondary robot weapon */
+    uint8_t  d2_flags;     /* D64_ROB_D2_* */
+    uint8_t  energy_blobs; /* D2 boss energy_blobs burst count */
+    uint8_t  pad0;
 } d64_rob_def_t;
 
 /* Cooked Weapon Definition Table (DWPN, 16-byte aligned, 32 B per entry). */

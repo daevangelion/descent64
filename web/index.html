@@ -15,9 +15,9 @@
         <p class="brand-kicker">Clean-Room MIT N64 Engine &bull; Zero-Backend WebAssembly Patcher</p>
         <h1>DESCENT 64</h1>
         <p class="subtitle">
-          Bring your own <strong>Descent 1</strong> game files (Registered v1.4a GOG/CD or Shareware v1.4)
-          to cook textures, 3D mines, robots, SFX, and General MIDI music into a real Nintendo 64
-          <code>.z64</code> cartridge ROM — 100% locally in your browser.
+          Bring your own <strong>Descent 1</strong> (Registered v1.4a GOG/CD or Shareware v1.4) or
+          <strong>Descent 2</strong> (Retail v1.1) game files to cook textures, 3D mines, robots, SFX,
+          and General MIDI music into a real Nintendo 64 <code>.z64</code> cartridge ROM — 100% locally in your browser.
         </p>
       </div>
       <div class="hero-actions">
@@ -46,21 +46,28 @@
       <section>
         <div class="card">
           <h2 class="card-title">
-            <span>1. Select Descent 1 Data Files</span>
+            <span>1. Select Descent 1 or Descent 2 Data Files</span>
             <button type="button" class="btn btn-sm" id="btn-clear">Reset</button>
           </h2>
 
-          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop Descent 1 files or click to select">
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop Descent 1 or Descent 2 files or click to select">
             <div class="drop-icon">[ DROP GAME DATA ]</div>
-            <p class="drop-main">Drop <code>DESCENT.HOG</code> + <code>DESCENT.PIG</code> or an archive here</p>
+            <p class="drop-main">Drop Descent 1 or Descent 2 files (or a <code>.zip</code> / <code>.tar.gz</code> archive) here</p>
             <p class="drop-sub">
-              Accepts Registered v1.4a (GOG/CD) or Shareware v1.4 (<code>desc14sw</code>), directly or inside
-              <code>.zip</code> / <code>.tar.gz</code> / <code>.tgz</code> archives. Nothing is uploaded.
+              <strong>Descent 1:</strong> <code>DESCENT.HOG</code> + <code>DESCENT.PIG</code> (Registered v1.4a or Shareware v1.4).<br>
+              <strong>Descent 2:</strong> <code>DESCENT2.HOG</code> + <code>DESCENT2.HAM</code> + <code>GROUPA.PIG</code>
+              (+ optional <code>WATER</code>/<code>FIRE</code>/<code>ICE</code>/<code>ALIEN1</code>/<code>ALIEN2.PIG</code> &amp; <code>DESCENT2.S11</code>).
+              Nothing is uploaded.
             </p>
-            <input id="file-input" type="file" multiple accept=".hog,.pig,.zip,.gz,.tgz,.tar">
+            <input id="file-input" type="file" multiple accept=".hog,.pig,.ham,.s11,.s22,.zip,.gz,.tgz,.tar">
           </div>
 
-          <div class="slots">
+          <div class="mode-bar" id="mode-bar">
+            <span class="mode-tag"><span class="dot"></span><span id="mode-label">Auto-Detect: Drop D1 or D2 Files</span></span>
+            <span class="mode-meta" id="mode-meta">Supports loose files, multi-select, .zip, .tar.gz</span>
+          </div>
+
+          <div class="slots" id="slots-d1">
             <div class="slot" id="slot-hog">
               <div class="slot-name">DESCENT.HOG</div>
               <div class="slot-val" id="slot-hog-val">Waiting for file...</div>
@@ -71,12 +78,59 @@
             </div>
           </div>
 
+          <div id="slots-d2" class="hidden">
+            <div class="slots slots-3">
+              <div class="slot" id="slot-d2-hog">
+                <div class="slot-name">DESCENT2.HOG (Req)</div>
+                <div class="slot-val" id="slot-d2-hog-val">Waiting for file...</div>
+              </div>
+              <div class="slot" id="slot-d2-ham">
+                <div class="slot-name">DESCENT2.HAM (Req)</div>
+                <div class="slot-val" id="slot-d2-ham-val">Waiting for file...</div>
+              </div>
+              <div class="slot optional-missing" id="slot-d2-snd">
+                <div class="slot-name">DESCENT2.S11 / S22 (Opt)</div>
+                <div class="slot-val" id="slot-d2-snd-val">Optional SFX bank</div>
+              </div>
+            </div>
+
+            <div class="planet-section">
+              <div class="planet-label">Descent 2 Planet Texture Packs (GROUPA.PIG required; others fallback to GROUPA)</div>
+              <div class="planet-grid">
+                <div class="planet-pill required" id="pill-groupa">
+                  <span class="planet-name"><span class="dot"></span>GROUPA.PIG</span>
+                  <span class="planet-val" id="pill-groupa-val">Required</span>
+                </div>
+                <div class="planet-pill" id="pill-water">
+                  <span class="planet-name"><span class="dot"></span>WATER.PIG</span>
+                  <span class="planet-val" id="pill-water-val">Fallback</span>
+                </div>
+                <div class="planet-pill" id="pill-fire">
+                  <span class="planet-name"><span class="dot"></span>FIRE.PIG</span>
+                  <span class="planet-val" id="pill-fire-val">Fallback</span>
+                </div>
+                <div class="planet-pill" id="pill-ice">
+                  <span class="planet-name"><span class="dot"></span>ICE.PIG</span>
+                  <span class="planet-val" id="pill-ice-val">Fallback</span>
+                </div>
+                <div class="planet-pill" id="pill-alien1">
+                  <span class="planet-name"><span class="dot"></span>ALIEN1.PIG</span>
+                  <span class="planet-val" id="pill-alien1-val">Fallback</span>
+                </div>
+                <div class="planet-pill" id="pill-alien2">
+                  <span class="planet-name"><span class="dot"></span>ALIEN2.PIG</span>
+                  <span class="planet-val" id="pill-alien2-val">Fallback</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="actions">
             <button type="button" class="btn btn-primary" id="btn-patch" disabled>
               Cook &amp; Patch N64 ROM
             </button>
             <button type="button" class="btn btn-success" id="btn-download" disabled>
-              Download descent64.z64
+              Download Patched .z64
             </button>
           </div>
 
@@ -138,8 +192,15 @@ Waiting for runtime assets...</pre>
             </li>
             <li>
               <strong>HMP General MIDI Audio</strong><br>
-              Converts Descent 1 HMP tracks in-browser into libn64midi banks using MIT-licensed
+              Converts Descent 1 &amp; Descent 2 HMP tracks in-browser into libn64midi banks using MIT-licensed
               FluidR3_GM ADPCM instrument samples.
+            </li>
+            <li>
+              <strong>Optional Flashcart SD Redbook Music</strong><br>
+              On EverDrive-64, SummerCart64, or 64Drive, place CD-audio <code>.wav</code> tracks
+              (22 kHz stereo IMA-ADPCM via <code>tools/cook/rip_cd_audio.py</code>) at
+              <code>sd:/descent64/music/d2/track02..09.wav</code> (or <code>d1/</code>). Automatically falls back to
+              in-ROM General MIDI when absent.
             </li>
           </ul>
         </div>

@@ -142,6 +142,7 @@ typedef struct {
     int32_t n_guns;
     int32_t gun_points[2][3];
     int8_t  weapon_type;
+    int8_t  weapon_type2;
     int8_t  contains_id;
     int8_t  contains_count;
     int8_t  contains_prob;
@@ -160,6 +161,12 @@ typedef struct {
     uint8_t cloak_type;
     uint8_t attack_type;
     uint8_t boss_flag;
+    uint8_t kamikaze;
+    uint8_t energy_drain;
+    uint8_t companion;
+    uint8_t smart_blobs;
+    uint8_t energy_blobs;
+    uint8_t thief;
 } d64_pig_robot_t;
 
 typedef struct {
@@ -204,6 +211,8 @@ typedef struct {
     uint8_t             tmap_flags[D64_MAX_TMAPS];
     int16_t             tmap_eclip[D64_MAX_TMAPS];
     int16_t             tmap_destroyed[D64_MAX_TMAPS];
+    int16_t             tmap_slide_u[D64_MAX_TMAPS];
+    int16_t             tmap_slide_v[D64_MAX_TMAPS];
     uint32_t            nsounds;
     uint8_t             sounds[D64_MAX_SOUNDS];
     uint8_t             alt_sounds[D64_MAX_SOUNDS];
@@ -329,6 +338,9 @@ typedef struct {
 #define D64_RDL_TFLAG_MATCEN        0x0040u
 #define D64_RDL_TFLAG_ILLUSION_OFF  0x0080u
 #define D64_RDL_TFLAG_SECRET_EXIT   0x0100u
+#define D64_RDL_TFLAG_CLOSE_DOOR    0x0200u
+#define D64_RDL_TFLAG_UNLOCK_OPEN   0x0400u
+#define D64_RDL_TFLAG_LIGHT_TOGGLE  0x0800u
 
 typedef struct {
     uint8_t  type;

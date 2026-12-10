@@ -35,9 +35,9 @@ extern unsigned char __heap_base;
 #define BLK_FREE_FLAG  0x46524500u
 #define BLK_GEN_MASK   0x000000FFu
 #define BLK_HDR_SIZE   16u
-#define NUM_BINS       24u
+#define NUM_BINS       26u
 #define WASM_PAGE_SIZE 65536u
-#define MAX_ALLOC_SIZE 0x0FE00000u
+#define MAX_ALLOC_SIZE 0x1FE00000u
 
 typedef struct wasm_blk {
     uint32_t size;

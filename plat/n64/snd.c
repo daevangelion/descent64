@@ -9,6 +9,7 @@
 #include "engine/core/log.h"
 #include "engine/core/sys.h"
 #include "engine/snd/music.h"
+#include "engine/snd/sd_music.h"
 #include "n64midi/mix.h"
 #include "plat/n64/heap.h"
 
@@ -67,6 +68,7 @@ void sys_snd_init(const uint8_t *base, const d64_sfx_hdr_t *hdr)
         audio_init(SND_RATE, 4);
         n64midi_rsp_init();
         sys_heap_boot_pool_end();
+        sys_sd_music_init();
         audio_ready = 1;
     }
     if (hdr) {
@@ -174,7 +176,9 @@ void sys_snd_frame(void)
             int i, v;
             if (chunk > (int)N64MIDI_MIX_MAX)
                 chunk = (int)N64MIDI_MIX_MAX;
-            if (d64_music_available()) {
+            if (d64_music_sd_active() && d64_music_sd_mix(midi_pcm, (uint32_t)chunk) == 0) {
+                /* SD WAV stereo PCM already scaled by music volume into midi_pcm[]. */
+            } else if (d64_music_midi_available()) {
                 n64midi_job_t *job = (n64midi_job_t *)(void *)midi_job_buf;
                 n64midi_job_begin(job, ++job_seq, (uint32_t)chunk);
                 d64_music_plan((uint32_t)chunk, N64MIDI_VOICES, job, sizeof(midi_job_buf));

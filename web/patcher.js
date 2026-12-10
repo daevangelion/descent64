@@ -1,17 +1,32 @@
 /* SPDX-License-Identifier: MIT */
-// patcher.js — Zero-backend client-side WebAssembly N64 ROM patcher for Descent 64.
+// patcher.js — Zero-backend client-side WebAssembly N64 ROM patcher for Descent 64 (D1 & D2).
 // Author: daevangelion
+
+const D2_PLANETS = [
+  { key: "groupa.pig", id: "groupa", label: "GROUPA.PIG", required: true },
+  { key: "water.pig",  id: "water",  label: "WATER.PIG",  required: false },
+  { key: "fire.pig",   id: "fire",   label: "FIRE.PIG",   required: false },
+  { key: "ice.pig",    id: "ice",    label: "ICE.PIG",    required: false },
+  { key: "alien1.pig", id: "alien1", label: "ALIEN1.PIG", required: false },
+  { key: "alien2.pig", id: "alien2", label: "ALIEN2.PIG", required: false },
+];
+
+const D2_CORE_KEYS = ["descent2.hog", "descent2.ham", "descent2.s11", "descent2.s22"];
+const D2_ALL_SET = new Set([...D2_CORE_KEYS, ...D2_PLANETS.map((p) => p.key)]);
 
 const state = {
   wasmInstance: null,
   wasmMemory: null,
   baseRom: null,
   gmbk: null,
+  mode: "none", // "none" | "d1" | "d2"
   hog: null,
   hogName: "",
   pig: null,
   pigName: "",
+  d2Files: new Map(), // canonical lower filename -> { name, bytes }
   patchedRom: null,
+  patchedName: "",
   patchedUrl: null,
   busy: false,
 };
@@ -24,10 +39,27 @@ const ui = {
   statusGmbk: $("status-gmbk"),
   dropzone: $("dropzone"),
   fileInput: $("file-input"),
+  modeBar: $("mode-bar"),
+  modeLabel: $("mode-label"),
+  modeMeta: $("mode-meta"),
+  slotsD1: $("slots-d1"),
+  slotsD2: $("slots-d2"),
   slotHog: $("slot-hog"),
   slotHogVal: $("slot-hog-val"),
   slotPig: $("slot-pig"),
   slotPigVal: $("slot-pig-val"),
+  slotD2Hog: $("slot-d2-hog"),
+  slotD2HogVal: $("slot-d2-hog-val"),
+  slotD2Ham: $("slot-d2-ham"),
+  slotD2HamVal: $("slot-d2-ham-val"),
+  slotD2Snd: $("slot-d2-snd"),
+  slotD2SndVal: $("slot-d2-snd-val"),
+  planetPills: Object.fromEntries(
+    D2_PLANETS.map((p) => [
+      p.key,
+      { el: $(`pill-${p.id}`), val: $(`pill-${p.id}-val`), meta: p },
+    ]),
+  ),
   btnPatch: $("btn-patch"),
   btnDownload: $("btn-download"),
   btnClear: $("btn-clear"),
@@ -46,6 +78,7 @@ const ui = {
 };
 
 const textDecoder = new TextDecoder("utf-8");
+const textEncoder = new TextEncoder();
 
 function formatBytes(n) {
   if (n >= 1048576) return `${(n / 1048576).toFixed(2)} MiB`;
@@ -69,12 +102,67 @@ function setPill(el, cls, text) {
   el.querySelector(".pill-val").textContent = text;
 }
 
+function d2ReadyInputs() {
+  return (
+    state.d2Files.has("descent2.hog") &&
+    state.d2Files.has("descent2.ham") &&
+    state.d2Files.has("groupa.pig")
+  );
+}
+
 function updateControls() {
   const readyAssets = Boolean(state.wasmInstance && state.baseRom);
-  const readyInputs = Boolean(state.hog && state.pig);
+  const isD2 = state.mode === "d2";
+  const isD1 = state.mode === "d1";
+
+  const readyInputs = isD2 ? d2ReadyInputs() : Boolean(state.hog && state.pig);
   ui.btnPatch.disabled = state.busy || !readyAssets || !readyInputs;
   ui.btnDownload.disabled = state.busy || !state.patchedRom;
+  ui.btnDownload.textContent = state.patchedName
+    ? `Download ${state.patchedName}`
+    : "Download Patched .z64";
 
+  ui.modeBar.classList.remove("d1", "d2");
+  if (isD2) {
+    ui.modeBar.classList.add("d2");
+    let loadedPlanets = 0;
+    for (const p of D2_PLANETS) {
+      if (state.d2Files.has(p.key)) loadedPlanets++;
+    }
+    const missing = [];
+    if (!state.d2Files.has("descent2.hog")) missing.push("DESCENT2.HOG");
+    if (!state.d2Files.has("descent2.ham")) missing.push("DESCENT2.HAM");
+    if (!state.d2Files.has("groupa.pig")) missing.push("GROUPA.PIG");
+    ui.modeLabel.textContent = "Detected: Descent 2";
+    ui.modeMeta.textContent =
+      missing.length > 0
+        ? `Missing required: ${missing.join(", ")}`
+        : `Ready • ${loadedPlanets}/6 Planet PIGs • ${
+            state.d2Files.has("descent2.s11")
+              ? "S11 SFX"
+              : state.d2Files.has("descent2.s22")
+                ? "S22 SFX"
+                : "Synth SFX"
+          }`;
+    ui.slotsD1.classList.add("hidden");
+    ui.slotsD2.classList.remove("hidden");
+  } else if (isD1) {
+    ui.modeBar.classList.add("d1");
+    ui.modeLabel.textContent = "Detected: Descent 1";
+    ui.modeMeta.textContent =
+      state.hog && state.pig
+        ? "Ready (Registered v1.4a or Shareware v1.4)"
+        : "Waiting for DESCENT.HOG + DESCENT.PIG";
+    ui.slotsD1.classList.remove("hidden");
+    ui.slotsD2.classList.add("hidden");
+  } else {
+    ui.modeLabel.textContent = "Auto-Detect: Drop D1 or D2 Files";
+    ui.modeMeta.textContent = "Supports loose files, multi-select, .zip, .tar.gz";
+    ui.slotsD1.classList.remove("hidden");
+    ui.slotsD2.classList.add("hidden");
+  }
+
+  // Update D1 slots
   if (state.hog) {
     ui.slotHog.classList.add("loaded");
     ui.slotHogVal.textContent = `${state.hogName} (${formatBytes(state.hog.length)})`;
@@ -89,6 +177,50 @@ function updateControls() {
   } else {
     ui.slotPig.classList.remove("loaded");
     ui.slotPigVal.textContent = "Waiting for file...";
+  }
+
+  // Update D2 core slots
+  const d2Hog = state.d2Files.get("descent2.hog");
+  if (d2Hog) {
+    ui.slotD2Hog.classList.add("loaded");
+    ui.slotD2HogVal.textContent = `${d2Hog.name} (${formatBytes(d2Hog.bytes.length)})`;
+  } else {
+    ui.slotD2Hog.classList.remove("loaded");
+    ui.slotD2HogVal.textContent = "Waiting for file...";
+  }
+
+  const d2Ham = state.d2Files.get("descent2.ham");
+  if (d2Ham) {
+    ui.slotD2Ham.classList.add("loaded");
+    ui.slotD2HamVal.textContent = `${d2Ham.name} (${formatBytes(d2Ham.bytes.length)})`;
+  } else {
+    ui.slotD2Ham.classList.remove("loaded");
+    ui.slotD2HamVal.textContent = "Waiting for file...";
+  }
+
+  const d2Snd = state.d2Files.get("descent2.s11") || state.d2Files.get("descent2.s22");
+  if (d2Snd) {
+    ui.slotD2Snd.classList.add("loaded");
+    ui.slotD2Snd.classList.remove("optional-missing");
+    ui.slotD2SndVal.textContent = `${d2Snd.name} (${formatBytes(d2Snd.bytes.length)})`;
+  } else {
+    ui.slotD2Snd.classList.remove("loaded");
+    ui.slotD2Snd.classList.add("optional-missing");
+    ui.slotD2SndVal.textContent = "Optional SFX bank";
+  }
+
+  // Update D2 planet PIG pills
+  for (const p of D2_PLANETS) {
+    const entry = state.d2Files.get(p.key);
+    const pill = ui.planetPills[p.key];
+    if (!pill || !pill.el) continue;
+    if (entry) {
+      pill.el.classList.add("loaded");
+      pill.val.textContent = formatBytes(entry.bytes.length);
+    } else {
+      pill.el.classList.remove("loaded");
+      pill.val.textContent = p.required ? "Required" : "Fallback";
+    }
   }
 }
 
@@ -106,7 +238,7 @@ function revokePatchedUrl() {
 async function streamDecompress(bytes, format) {
   if (typeof DecompressionStream === "undefined") {
     throw new Error(
-      `Browser lacks DecompressionStream('${format}'); please extract DESCENT.HOG and DESCENT.PIG manually.`,
+      `Browser lacks DecompressionStream('${format}'); please extract game files manually.`,
     );
   }
   const ds = new DecompressionStream(format);
@@ -137,6 +269,30 @@ function baseNameLower(p) {
   return (idx >= 0 ? norm.slice(idx + 1) : norm).toLowerCase();
 }
 
+function isRecognizedArchiveMember(bn) {
+  return bn === "descent.hog" || bn === "descent.pig" || D2_ALL_SET.has(bn);
+}
+
+function makeArchiveResult() {
+  return {
+    d1: { hog: null, hogName: "", pig: null, pigName: "" },
+    d2: new Map(),
+  };
+}
+
+function recordArchiveMember(found, fullName, data) {
+  const bn = baseNameLower(fullName);
+  if (bn === "descent.hog" && !found.d1.hog) {
+    found.d1.hog = data;
+    found.d1.hogName = fullName;
+  } else if (bn === "descent.pig" && !found.d1.pig) {
+    found.d1.pig = data;
+    found.d1.pigName = fullName;
+  } else if (D2_ALL_SET.has(bn) && !found.d2.has(bn)) {
+    found.d2.set(bn, { name: fullName, bytes: data });
+  }
+}
+
 function readCString(bytes, offset, maxLen) {
   let end = offset;
   const limit = Math.min(bytes.length, offset + maxLen);
@@ -151,7 +307,7 @@ function parseOctal(bytes, offset, len) {
 }
 
 function extractFromTar(tarBytes) {
-  const found = { hog: null, hogName: "", pig: null, pigName: "" };
+  const found = makeArchiveResult();
   let off = 0;
   let pendingLongName = null;
 
@@ -187,12 +343,8 @@ function extractFromTar(tarBytes) {
       pendingLongName = readCString(tarBytes, dataStart, size);
     } else if (typeFlag === 0 || typeFlag === 48 /* '0' regular file */) {
       const bn = baseNameLower(fullName);
-      if (bn === "descent.hog" && !found.hog) {
-        found.hog = tarBytes.slice(dataStart, dataEnd);
-        found.hogName = fullName;
-      } else if (bn === "descent.pig" && !found.pig) {
-        found.pig = tarBytes.slice(dataStart, dataEnd);
-        found.pigName = fullName;
+      if (isRecognizedArchiveMember(bn)) {
+        recordArchiveMember(found, fullName, tarBytes.slice(dataStart, dataEnd));
       }
     }
 
@@ -219,7 +371,7 @@ async function extractFromZip(zipBytes) {
 
   const cdEntries = dv.getUint16(eocd + 10, true);
   const cdOffset = dv.getUint32(eocd + 16, true);
-  const found = { hog: null, hogName: "", pig: null, pigName: "" };
+  const found = makeArchiveResult();
 
   let pos = cdOffset;
   for (let i = 0; i < cdEntries && pos + 46 <= zipBytes.length; i++) {
@@ -235,7 +387,7 @@ async function extractFromZip(zipBytes) {
     pos += 46 + nameLen + extraLen + commentLen;
 
     const bn = baseNameLower(name);
-    if (bn !== "descent.hog" && bn !== "descent.pig") continue;
+    if (!isRecognizedArchiveMember(bn)) continue;
 
     if (localHdrOff + 30 > zipBytes.length || dv.getUint32(localHdrOff, true) !== 0x04034b50) {
       throw new Error(`Corrupt local header for ${name} inside ZIP.`);
@@ -257,56 +409,79 @@ async function extractFromZip(zipBytes) {
       throw new Error(`Unsupported ZIP compression method ${method} for ${name}.`);
     }
 
-    if (bn === "descent.hog" && !found.hog) {
-      found.hog = data;
-      found.hogName = name;
-    } else if (bn === "descent.pig" && !found.pig) {
-      found.pig = data;
-      found.pigName = name;
-    }
+    recordArchiveMember(found, name, data);
   }
   return found;
 }
 
 /* ============================================================================
- * File Ingestion
+ * File Ingestion & D1/D2 Auto-Detection
  * ============================================================================ */
+
+function applyArchiveResult(archiveName, res) {
+  let count = 0;
+  if (res.d2.size > 0) {
+    for (const [key, entry] of res.d2.entries()) {
+      state.d2Files.set(key, entry);
+      logLine(`ui: extracted [D2] ${entry.name} (${formatBytes(entry.bytes.length)})`);
+      count++;
+    }
+    state.mode = "d2";
+  }
+  if (res.d1.hog) {
+    state.hog = res.d1.hog;
+    state.hogName = res.d1.hogName;
+    logLine(`ui: extracted [D1] ${res.d1.hogName} (${formatBytes(res.d1.hog.length)})`);
+    count++;
+    if (res.d2.size === 0) state.mode = "d1";
+  }
+  if (res.d1.pig) {
+    state.pig = res.d1.pig;
+    state.pigName = res.d1.pigName;
+    logLine(`ui: extracted [D1] ${res.d1.pigName} (${formatBytes(res.d1.pig.length)})`);
+    count++;
+    if (res.d2.size === 0) state.mode = "d1";
+  }
+  if (count === 0) {
+    logLine(`ui: no recognized Descent 1 or Descent 2 files found in ${archiveName}`);
+  }
+  return res.d2.size > 0;
+}
 
 async function handleFiles(fileList) {
   if (!fileList || fileList.length === 0 || state.busy) return;
 
+  let sawD2 = false;
+  let sawD1 = false;
+
   for (const file of fileList) {
     const lower = file.name.toLowerCase();
+    const bn = baseNameLower(file.name);
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
 
-      if (lower.endsWith(".hog")) {
+      if (D2_ALL_SET.has(bn)) {
+        state.d2Files.set(bn, { name: file.name, bytes: buf });
+        sawD2 = true;
+        logLine(`ui: loaded [D2] ${file.name} (${formatBytes(buf.length)})`);
+      } else if (bn === "descent.hog" || lower.endsWith(".hog")) {
         state.hog = buf;
         state.hogName = file.name;
-        logLine(`ui: loaded ${file.name} (${formatBytes(buf.length)})`);
-      } else if (lower.endsWith(".pig")) {
+        sawD1 = true;
+        logLine(`ui: loaded [D1] ${file.name} (${formatBytes(buf.length)})`);
+      } else if (bn === "descent.pig" || lower.endsWith(".pig")) {
         state.pig = buf;
         state.pigName = file.name;
-        logLine(`ui: loaded ${file.name} (${formatBytes(buf.length)})`);
+        sawD1 = true;
+        logLine(`ui: loaded [D1] ${file.name} (${formatBytes(buf.length)})`);
       } else if (
         lower.endsWith(".zip") ||
         (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04)
       ) {
         logLine(`ui: unpacking ZIP archive ${file.name} (${formatBytes(buf.length)})...`);
         const res = await extractFromZip(buf);
-        if (res.hog) {
-          state.hog = res.hog;
-          state.hogName = res.hogName;
-          logLine(`ui: extracted ${res.hogName} (${formatBytes(res.hog.length)})`);
-        }
-        if (res.pig) {
-          state.pig = res.pig;
-          state.pigName = res.pigName;
-          logLine(`ui: extracted ${res.pigName} (${formatBytes(res.pig.length)})`);
-        }
-        if (!res.hog && !res.pig) {
-          logLine(`ui: no DESCENT.HOG or DESCENT.PIG found in ${file.name}`);
-        }
+        if (applyArchiveResult(file.name, res)) sawD2 = true;
+        else if (res.d1.hog || res.d1.pig) sawD1 = true;
       } else if (
         lower.endsWith(".tar.gz") ||
         lower.endsWith(".tgz") ||
@@ -316,41 +491,27 @@ async function handleFiles(fileList) {
         logLine(`ui: decompressing gzip/tar archive ${file.name} (${formatBytes(buf.length)})...`);
         const tarBytes = await streamDecompress(buf, "gzip");
         const res = extractFromTar(tarBytes);
-        if (res.hog) {
-          state.hog = res.hog;
-          state.hogName = res.hogName;
-          logLine(`ui: extracted ${res.hogName} (${formatBytes(res.hog.length)})`);
-        }
-        if (res.pig) {
-          state.pig = res.pig;
-          state.pigName = res.pigName;
-          logLine(`ui: extracted ${res.pigName} (${formatBytes(res.pig.length)})`);
-        }
-        if (!res.hog && !res.pig) {
-          logLine(`ui: no DESCENT.HOG or DESCENT.PIG found in ${file.name}`);
-        }
+        if (applyArchiveResult(file.name, res)) sawD2 = true;
+        else if (res.d1.hog || res.d1.pig) sawD1 = true;
       } else if (lower.endsWith(".tar")) {
         logLine(`ui: reading TAR archive ${file.name} (${formatBytes(buf.length)})...`);
         const res = extractFromTar(buf);
-        if (res.hog) {
-          state.hog = res.hog;
-          state.hogName = res.hogName;
-          logLine(`ui: extracted ${res.hogName} (${formatBytes(res.hog.length)})`);
-        }
-        if (res.pig) {
-          state.pig = res.pig;
-          state.pigName = res.pigName;
-          logLine(`ui: extracted ${res.pigName} (${formatBytes(res.pig.length)})`);
-        }
-        if (!res.hog && !res.pig) {
-          logLine(`ui: no DESCENT.HOG or DESCENT.PIG found in ${file.name}`);
-        }
+        if (applyArchiveResult(file.name, res)) sawD2 = true;
+        else if (res.d1.hog || res.d1.pig) sawD1 = true;
       } else {
-        logLine(`ui: ignored unsupported file "${file.name}" (expected .hog, .pig, .zip, or .tar.gz)`);
+        logLine(
+          `ui: ignored unsupported file "${file.name}" (expected D1/D2 .hog/.pig/.ham/.s11/.s22, .zip, or .tar.gz)`,
+        );
       }
     } catch (err) {
       logLine(`ui: ERROR reading ${file.name}: ${err.message}`);
     }
+  }
+
+  if (sawD2) {
+    state.mode = "d2";
+  } else if (sawD1) {
+    state.mode = "d1";
   }
 
   updateControls();
@@ -382,18 +543,52 @@ function triggerDownload(bytes, filename) {
   a.remove();
 }
 
+function editionMetadata(outEdition, outLevels) {
+  if (outEdition === 3) {
+    return {
+      filename: "descent64-d2.z64",
+      badge: `Descent 2 Registered \u2014 ${outLevels} Levels`,
+      shortEdition: "D2 Registered",
+    };
+  }
+  if (outEdition === 2) {
+    return {
+      filename: "descent64-d1.z64",
+      badge: `Descent 1 Registered \u2014 ${outLevels} Levels`,
+      shortEdition: "D1 Registered",
+    };
+  }
+  if (outEdition === 1) {
+    return {
+      filename: "descent64-shareware.z64",
+      badge: `Descent 1 Shareware \u2014 ${outLevels} Levels`,
+      shortEdition: "D1 Shareware",
+    };
+  }
+  return {
+    filename: "descent64.z64",
+    badge: "Synth Demo",
+    shortEdition: "Synth",
+  };
+}
+
 async function runPatch() {
-  if (!state.wasmInstance || !state.baseRom || !state.hog || !state.pig || state.busy) return;
+  const isD2 = state.mode === "d2";
+  if (!state.wasmInstance || !state.baseRom || state.busy) return;
+  if (isD2 ? !d2ReadyInputs() : !(state.hog && state.pig)) return;
 
   state.busy = true;
   state.patchedRom = null;
+  state.patchedName = "";
   revokePatchedUrl();
   updateControls();
 
   ui.resultBox.classList.remove("ok", "err");
   ui.resultBox.classList.add("visible");
   ui.resultBadge.className = "badge";
-  ui.resultBadge.textContent = "Cooking & Patching...";
+  ui.resultBadge.textContent = isD2
+    ? "Cooking & Patching Descent 2..."
+    : "Cooking & Patching Descent 1...";
   ui.resultTime.textContent = "";
   ui.resultKpis.style.display = "none";
   ui.hashRow.style.display = "none";
@@ -402,7 +597,16 @@ async function runPatch() {
   await new Promise((r) => setTimeout(r, 24));
 
   try {
-    const { memory, wasm_alloc, wasm_reset, wasm_patch_rom } = state.wasmInstance.exports;
+    const {
+      memory,
+      wasm_alloc,
+      wasm_reset,
+      wasm_patch_rom,
+      wasm_d2_clear,
+      wasm_d2_add_file,
+      wasm_patch_rom_d2,
+    } = state.wasmInstance.exports;
+
     wasm_reset();
 
     const allocCopy = (arr) => {
@@ -413,33 +617,90 @@ async function runPatch() {
       return ptr;
     };
 
+    const allocCString = (str) => {
+      const enc = textEncoder.encode(str);
+      const ptr = wasm_alloc(enc.length + 1) >>> 0;
+      if (!ptr) throw new Error(`WASM out of memory allocating string "${str}"`);
+      const view = new Uint8Array(memory.buffer, ptr, enc.length + 1);
+      view.set(enc);
+      view[enc.length] = 0;
+      return ptr;
+    };
+
     const basePtr = allocCopy(state.baseRom);
-    const hogPtr = allocCopy(state.hog);
-    const pigPtr = allocCopy(state.pig);
     const gmbkPtr = allocCopy(state.gmbk);
     const metaPtr = wasm_alloc(16) >>> 0;
     if (!metaPtr) throw new Error("WASM out of memory allocating output metadata");
 
-    const t0 = performance.now();
-    const rc = wasm_patch_rom(
-      basePtr,
-      state.baseRom.length >>> 0,
-      hogPtr,
-      state.hog.length >>> 0,
-      pigPtr,
-      state.pig.length >>> 0,
-      gmbkPtr,
-      (state.gmbk ? state.gmbk.length : 0) >>> 0,
-      metaPtr,
-      metaPtr + 4,
-      metaPtr + 8,
-      metaPtr + 12,
-    );
-    const elapsedMs = performance.now() - t0;
+    let rc = -1;
+    let elapsedMs = 0;
 
-    if (rc !== 0) {
-      wasm_reset();
-      throw new Error(`wasm_patch_rom failed with code ${rc}`);
+    if (isD2) {
+      if (!wasm_d2_clear || !wasm_d2_add_file || !wasm_patch_rom_d2) {
+        throw new Error("Loaded WASM module does not export Descent 2 entrypoints.");
+      }
+      wasm_d2_clear();
+
+      const orderedKeys = [
+        "descent2.hog",
+        "descent2.ham",
+        state.d2Files.has("descent2.s11") ? "descent2.s11" : "descent2.s22",
+        ...D2_PLANETS.map((p) => p.key),
+      ];
+      for (const key of orderedKeys) {
+        const entry = state.d2Files.get(key);
+        if (!entry) continue;
+        const namePtr = allocCString(key.toUpperCase());
+        const dataPtr = allocCopy(entry.bytes);
+        const addRc = wasm_d2_add_file(namePtr, dataPtr, entry.bytes.length >>> 0);
+        if (addRc !== 0) {
+          wasm_reset();
+          throw new Error(`wasm_d2_add_file(${key.toUpperCase()}) failed with code ${addRc}`);
+        }
+      }
+
+      const t0 = performance.now();
+      rc = wasm_patch_rom_d2(
+        basePtr,
+        state.baseRom.length >>> 0,
+        gmbkPtr,
+        (state.gmbk ? state.gmbk.length : 0) >>> 0,
+        metaPtr,
+        metaPtr + 4,
+        metaPtr + 8,
+        metaPtr + 12,
+      );
+      elapsedMs = performance.now() - t0;
+
+      if (rc !== 0) {
+        wasm_reset();
+        throw new Error(`wasm_patch_rom_d2 failed with code ${rc}`);
+      }
+    } else {
+      const hogPtr = allocCopy(state.hog);
+      const pigPtr = allocCopy(state.pig);
+
+      const t0 = performance.now();
+      rc = wasm_patch_rom(
+        basePtr,
+        state.baseRom.length >>> 0,
+        hogPtr,
+        state.hog.length >>> 0,
+        pigPtr,
+        state.pig.length >>> 0,
+        gmbkPtr,
+        (state.gmbk ? state.gmbk.length : 0) >>> 0,
+        metaPtr,
+        metaPtr + 4,
+        metaPtr + 8,
+        metaPtr + 12,
+      );
+      elapsedMs = performance.now() - t0;
+
+      if (rc !== 0) {
+        wasm_reset();
+        throw new Error(`wasm_patch_rom failed with code ${rc}`);
+      }
     }
 
     const dv = new DataView(memory.buffer);
@@ -456,33 +717,25 @@ async function runPatch() {
     const patched = new Uint8Array(memory.buffer, outPtr, outLen).slice();
     wasm_reset();
 
+    const meta = editionMetadata(outEdition, outLevels);
     state.patchedRom = patched;
+    state.patchedName = meta.filename;
     const hash = await sha256Hex(patched);
-
-    let badgeText = "Synth Demo";
-    let shortEdition = "Synth";
-    if (outEdition === 2) {
-      badgeText = "Descent 1 Registered";
-      shortEdition = "Registered";
-    } else if (outEdition === 1) {
-      badgeText = `Descent 1 Shareware \u2014 ${outLevels} Levels`;
-      shortEdition = "Shareware";
-    }
 
     ui.resultBox.classList.add("ok");
     ui.resultBadge.className = "badge ok";
-    ui.resultBadge.textContent = badgeText;
+    ui.resultBadge.textContent = meta.badge;
     ui.resultTime.textContent = `Patched in ${(elapsedMs / 1000).toFixed(2)}s`;
     ui.kpiLevels.textContent = String(outLevels);
     ui.kpiSize.textContent = formatBytes(outLen);
-    ui.kpiEdition.textContent = shortEdition;
+    ui.kpiEdition.textContent = meta.shortEdition;
     ui.resultSha256.textContent = hash;
     ui.resultKpis.style.display = "grid";
     ui.hashRow.style.display = "flex";
 
     logLine(`ui: SHA-256 ${hash}`);
-    logLine(`ui: starting download of descent64.z64 (${formatBytes(outLen)})`);
-    triggerDownload(patched, "descent64.z64");
+    logLine(`ui: starting download of ${meta.filename} (${formatBytes(outLen)})`);
+    triggerDownload(patched, meta.filename);
   } catch (err) {
     ui.resultBox.classList.add("err");
     ui.resultBadge.className = "badge err";
@@ -587,16 +840,21 @@ function wireEvents() {
   ui.btnPatch.addEventListener("click", runPatch);
 
   ui.btnDownload.addEventListener("click", () => {
-    if (state.patchedRom) triggerDownload(state.patchedRom, "descent64.z64");
+    if (state.patchedRom) {
+      triggerDownload(state.patchedRom, state.patchedName || "descent64.z64");
+    }
   });
 
   ui.btnClear.addEventListener("click", () => {
     if (state.busy) return;
+    state.mode = "none";
     state.hog = null;
     state.hogName = "";
     state.pig = null;
     state.pigName = "";
+    state.d2Files.clear();
     state.patchedRom = null;
+    state.patchedName = "";
     revokePatchedUrl();
     ui.resultBox.classList.remove("visible", "ok", "err");
     updateControls();

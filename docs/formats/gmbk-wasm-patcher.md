@@ -81,3 +81,23 @@ Libdragon's `n64tool` places a `TOC0` table inside `0x1000..0x5000` of `descent6
   - `.zip` / `.tar.gz` / `.tgz` archive (parsed client-side in pure JS using native browser `DecompressionStream('deflate-raw')` / `DecompressionStream('gzip')` to extract `DESCENT.HOG` and `DESCENT.PIG`!).
 - Runs `wasm_patch_rom()` entirely inside the user's browser, computes SHA-256 via WebCrypto `crypto.subtle.digest`, displays detected edition + level count + ROM size, and triggers download of `descent64.z64`.
 - Copyright & authorship notice: clean-room MIT engine by **`daevangelion`**; no copyrighted Descent assets hosted or distributed.
+
+---
+
+## 5. Descent 2 In-Memory & WebAssembly Patcher Extension
+
+- **In-Memory Virtual File Set (`tools/cook/d64_cook.h`, `tools/cook/cook_pack.c`)**:
+  - `typedef struct { const char *name; const uint8_t *data; size_t len; } d64_cook_vfile_t;`
+  - `int d64_cook_pack_d2_mem(const d64_cook_vfile_t *files, size_t nfiles, const uint8_t *gmbk, size_t gmbk_len, uint8_t **out_pack, size_t *out_len, d64_cook_info_t *info);`
+  - Accepts `DESCENT2.HOG` (required), `DESCENT2.HAM` (required), `DESCENT2.S11` (or `DESCENT2.S22`, optional), and planet `.PIG` files (`GROUPA.PIG` required; `WATER.PIG`, `FIRE.PIG`, `ICE.PIG`, `ALIEN1.PIG`, `ALIEN2.PIG` matched case-insensitively with `GROUPA.PIG` fallback).
+  - Reuses the exact same `cook_pack.c` Descent 2 pipeline (`d2.mn2` 24 main + 6 secret levels, 6 planet palettes/PIGs, 66 robots, 7 reactors, `DSND` ADPCM SFX, pure-C99 `HMP->MIDD/MIDB` from `GMBK`, D2 UI/briefings) with zero filesystem calls.
+- **WASM Exports (`tools/wasm/patcher_wasm.c`)**:
+  - Keep existing `wasm_alloc`, `wasm_reset`, `wasm_patch_rom` unchanged for D1.
+  - Add:
+    - `void wasm_d2_clear(void)`
+    - `int wasm_d2_add_file(const char *name, const uint8_t *data, uint32_t len)` (stores up to 16 virtual file descriptors in static table, cleared by `wasm_reset()` / `wasm_d2_clear()`)
+    - `int wasm_patch_rom_d2(const uint8_t *base_rom, uint32_t base_len, const uint8_t *gmbk, uint32_t gmbk_len, uint32_t *out_ptr, uint32_t *out_len, uint32_t *out_edition, uint32_t *out_levels)`
+  - Raise WASM `--max-memory` to `536870912` (`512 MiB`) to comfortably hold all 6 planet `.PIG`s (~30 MiB) + `DESCENT2.HOG`/`HAM`/`S11` (~11 MiB) + cooked 28 MiB pack + 29 MiB patched `.z64`.
+- **Browser UI (`web/index.html`, `web/patcher.js`, `tools/wasm/test_wasm.mjs`)**:
+  - Auto-detect Descent 2 when `DESCENT2.HOG` + `DESCENT2.HAM` are dropped (individually, via multi-file select, or inside a `.zip`/`.tar.gz`), show per-file status pills for `DESCENT2.HOG`, `DESCENT2.HAM`, `DESCENT2.S11`, and the 6 planet `.PIG`s, run `wasm_patch_rom_d2()`, and download `descent64-d2.z64` (`Descent 2 Registered`, `30 levels`).
+  - Keep `test_wasm.mjs` supporting `--d2-dir <path>` in addition to D1 `--hog`/`--pig` and Synth!

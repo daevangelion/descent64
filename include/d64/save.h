@@ -36,12 +36,13 @@ typedef struct {
     uint8_t  carry_valid;
     uint8_t  carry_level;
     uint8_t  lives;
-    uint8_t  primary_mask;
+    uint16_t primary_mask;
     uint8_t  laser_level;
     uint8_t  quad_lasers;
     uint8_t  weapon;
     uint8_t  sec_weapon;
     uint8_t  sec_ammo[D64_SEC_COUNT];
+    uint8_t  d2_flags;
     uint16_t vulcan_ammo;
     int16_t  shields;
     int16_t  energy;

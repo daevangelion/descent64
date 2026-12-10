@@ -246,6 +246,20 @@ void sys_heap_boot_pool_end(void)
     scoped = 0;
 }
 
+void *sys_heap_boot_alloc(int pool, size_t align, size_t bytes)
+{
+    for (unsigned i = 0; i < sizeof(owners) / sizeof(owners[0]); ++i) {
+        if (owners[i].pool == pool) {
+            void *p;
+            disable_interrupts();
+            p = allocate(&owners[i], align, bytes);
+            enable_interrupts();
+            return p;
+        }
+    }
+    sys_error("heap: unsupported boot alloc pool %d", pool);
+}
+
 void sys_heap_freeze(void)
 {
     if (scoped)

@@ -228,3 +228,45 @@ Because the N64 RDP edge walker always rasterizes triangles top-to-bottom starti
      - `SS2_TRI_BUF` holds two `TRI_BYTES` (`176 B`) slots ping-ponged by `k0` (`0` or `TRI_BYTES`) so `RDPQ_Triangle_Send_Async` can assemble triangle `N+1` while triangle `N`'s async RSP DMA write to the RDP command buffer is still in flight on real N64 / FPGA hardware.
      - **Invariant**: `k0` MUST always index the **free** (non-DMA'ing) slot and MUST **ONLY** be flipped (`xori k0, TRI_BYTES`) on the emit exit path of `RDPQ_Triangle_Send_Async` (after `COP0_DMA_BUSY` has drained for the previous DMA and right as the new `COP0_DMA_WRITE` is launched).
      - Callers (`ss2_tri_loop` and `ss2_clip_fan`) MUST NOT pre-flip `k0` before calling `RDPQ_Triangle_Send_Async`; otherwise a culled or clipped triangle flips `k0` twice without starting a DMA, causing the next triangle (or the first clipped fan triangle) to overwrite bytes `0..23` of the in-flight DMA buffer mid-transfer and inject corrupted RDP commands (e.g. stray `0xFF......` `SET_COLOR_IMAGE`) into the live RDP FIFO!
+
+---
+
+## 11. Secret Levels (Descent 1 & Descent 2) & Authentic Descent 2 Mine Names
+
+### 11.1 Manifest Metadata (`d64_manifest_hdr_t`)
+`[spec]` Pack both main campaign levels and secret levels inside `D64_MAX_LEVELS = 32`:
+- Store `uint8_t main_level_count`, `uint8_t secret_count`, and `uint8_t secret_entry_lvl[6]` inside the remaining `pad` space of `d64_manifest_hdr_t` (preserving `sizeof(d64_manifest_hdr_t) == 64`!).
+  - Indices `0 .. main_level_count - 1`: main campaign levels.
+  - Indices `main_level_count .. level_count - 1`: secret levels (`secret_count` entries).
+  - `secret_entry_lvl[s]` = 0-based main level index that contains the secret exit leading to secret level `main_level_count + s` (`0xFF` if unused).
+- **Descent 1 Registered (`DESCENT.HOG`)**:
+  - `main_level_count = 27` (`level01.rdl`..`level27.rdl`), `secret_count = 3` (`levelS1.rdl`, `levelS2.rdl`, `levelS3.rdl`), `level_count = 30`.
+  - `secret_entry_lvl = { 9, 20, 23, 255, 255, 255 }` (0-based: L10 -> S1, L21 -> S2, L24 -> S3).
+- **Descent 2 Registered (`DESCENT2.HOG` + `d2.mn2`)**:
+  - `main_level_count = 24` (`d2leva-1.rl2`..`d2levf-4.rl2`), `secret_count = 6` (`d2leva-s.rl2`..`d2levf-s.rl2`), `level_count = 30`.
+  - `secret_entry_lvl = { 0, 4, 8, 12, 16, 20 }` (parsed from `d2.mn2` `num_secrets`: `,1 ,5 ,9 ,13 ,17 ,21` converted to 0-based).
+- **Descent 1 Shareware & Synth**: `main_level_count = level_count`, `secret_count = 0`.
+
+### 11.2 Secret Exit Trigger & Routing (`D64_TRIG_SECRET_EXIT = 4u`)
+`[spec]`
+- Distinguish `D64_TRIG_SECRET_EXIT` (`4u`) from `D64_TRIG_EXIT` (`1u`) in `include/d64/pack.h`, `tools/cook/cook_pack.c`, and `game/game.c`.
+- In `game/game.c`:
+  - Entering a `D64_TRIG_SECRET_EXIT` trigger sets `gs->secret_exit_taken = 1u` and triggers level completion (on D1, requires reactor destroyed just like a normal exit; on D2, secret teleporters may be entered immediately even before the reactor is destroyed!).
+- In `engine/core/app.c` & `engine/ui/front.c`:
+  - When a main level `L` ends with `secret_exit_taken == 1u`, look up `s` where `manifest->secret_entry_lvl[s] == L`; if found, load secret level `main_level_count + s` (remembering `secret_return_level = L`).
+  - When completing a secret level `main_level_count + s`:
+    - On **Descent 1**: advance to `secret_entry_lvl[s] + 1` (e.g., S1 -> Level 11, S2 -> Level 22, S3 -> Level 25).
+    - On **Descent 2**: return to `secret_return_level` (if reactor was not destroyed) or `secret_return_level + 1` (if reactor was already destroyed).
+  - Main-menu level selector displays `L1..L<main_level_count>` (plus unlocked secret levels `S1..S<secret_count>` once cleared or when navigating past `main_level_count`).
+  - Victory / ending triggers when completing main level `main_level_count - 1` (Level 27 in D1 Reg, Level 7 in D1 Shareware, Level 24 in D2 Reg).
+
+### 11.3 Authentic Descent 2 Level Names (`engine/ui/front.c`)
+`[data]` When `manifest->flags & D64_GAME_FLAG_D2`, display the authentic Descent 2 mine names (levels 1–24 + secrets S1–S6):
+- L1–L4 (Zeta Aquilae): `AHAYWEH GATE`, `TURNABOUT BORE`, `WENL MINE`, `ROBBY STATION`
+- L5–L8 (Quartzon): `SEASPRING GORGE`, `THE WELL`, `CORALBANK QUARRY`, `RIVERBED MINE`
+- L9–L12 (Brimspark): `FIREWALKER MINE`, `LAVAFALLS EXTRACTION`, `COALBANK SHAFT`, `MAGNACORE STATION`
+- L13–L16 (Limefrost): `SLEETSTONE TUNNELS`, `ARCTICON CORRIDOR`, `ICEHAMMER CAVERNS`, `TERRAFROST CATACOMBS`
+- L17–L20 (Baloris Prime): `Y'TOR III`, `DREC'NILBIE K'LUH`, `NEP-HILIM S'CRUB`, `GYTOWT STATION`
+- L21–L24 (Puuma Sphere): `N'NERI RING`, `KWOD A'RIOR`, `IWIHML`, `TYCHO BRAHE`
+- S1–S6: `SEGMENT CITY`, `HURDLE CHASE`, `MEPHISTO HARDCORE`, `GALACIA CAVERNS`, `ASCENT LEVEL 1`, `CHAIN REACTION`
+- D1 S1–S3: `ASTEROID SECRET BASE`, `ASTEROID MILITARY DEPOT`, `ASTEROID FORTRESS`
