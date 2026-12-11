@@ -509,9 +509,9 @@ static uint32_t front_update(void)
 
     if (g_front.screen == D64_FRONT_OPTIONS) {
         if (pressed & D64_BTN_D_UP)
-            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 4u) % 5u);
+            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 5u) % 6u);
         if (pressed & D64_BTN_D_DOWN)
-            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 1u) % 5u);
+            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 1u) % 6u);
         if (pressed & (D64_BTN_D_LEFT | D64_BTN_D_RIGHT | D64_BTN_A | D64_BTN_START)) {
             int dir = (pressed & D64_BTN_D_LEFT) ? -1 : 1;
             int changed = 0;
@@ -522,15 +522,19 @@ static uint32_t front_update(void)
                 g_front.brf_ver++;
                 changed = 1;
             } else if (g_front.sub_cursor == 1u) {
-                d64_music_cycle_mode(dir);
+                g_d64_opts.tex_filter ^= 1u;
+                d64_gpu_set_filter(g_d64_opts.tex_filter);
                 changed = 1;
             } else if (g_front.sub_cursor == 2u) {
-                g_d64_opts.sfx_on ^= 1u;
+                d64_music_cycle_mode(dir);
                 changed = 1;
             } else if (g_front.sub_cursor == 3u) {
+                g_d64_opts.sfx_on ^= 1u;
+                changed = 1;
+            } else if (g_front.sub_cursor == 4u) {
                 g_d64_opts.invert_pitch ^= 1u;
                 changed = 1;
-            } else if (g_front.sub_cursor == 4u && (pressed & (D64_BTN_A | D64_BTN_START))) {
+            } else if (g_front.sub_cursor == 5u && (pressed & (D64_BTN_A | D64_BTN_START))) {
                 g_front.screen = D64_FRONT_CONTROLS;
             }
             if (changed)
@@ -992,27 +996,32 @@ static void front_draw(void)
         d64_snprintf(row_buf, sizeof(row_buf),
                      g_front.sub_cursor == 0 ? "< VIDEO: %s >" : "VIDEO: %s",
                      sys_display_modes() > 1u ? mode_names[g_front.display_mode % 3u] : "320X240 (4MB)");
-        d64_font_draw_centered(160, 92, 1, g_front.sub_cursor == 0 ? sel_col : unsel_col, row_buf);
+        d64_font_draw_centered(160, 88, 1, g_front.sub_cursor == 0 ? sel_col : unsel_col, row_buf);
+
+        d64_snprintf(row_buf, sizeof(row_buf),
+                     g_front.sub_cursor == 1 ? "< TEX FILTER: %s >" : "TEX FILTER: %s",
+                     g_d64_opts.tex_filter ? "BILINEAR" : "POINT");
+        d64_font_draw_centered(160, 105, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
 
         {
             d64_snprintf(row_buf, sizeof(row_buf),
-                         g_front.sub_cursor == 1 ? "< MUSIC: %s >" : "MUSIC: %s",
+                         g_front.sub_cursor == 2 ? "< MUSIC: %s >" : "MUSIC: %s",
                          d64_music_mode_label());
-            d64_font_draw_centered(160, 110, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
+            d64_font_draw_centered(160, 122, 1, g_front.sub_cursor == 2 ? sel_col : unsel_col, row_buf);
         }
 
         d64_snprintf(row_buf, sizeof(row_buf),
-                     g_front.sub_cursor == 2 ? "< SOUND FX: %s >" : "SOUND FX: %s",
+                     g_front.sub_cursor == 3 ? "< SOUND FX: %s >" : "SOUND FX: %s",
                      g_d64_opts.sfx_on ? "ON" : "OFF");
-        d64_font_draw_centered(160, 128, 1, g_front.sub_cursor == 2 ? sel_col : unsel_col, row_buf);
+        d64_font_draw_centered(160, 139, 1, g_front.sub_cursor == 3 ? sel_col : unsel_col, row_buf);
 
         d64_snprintf(row_buf, sizeof(row_buf),
-                     g_front.sub_cursor == 3 ? "< INVERT PITCH: %s >" : "INVERT PITCH: %s",
+                     g_front.sub_cursor == 4 ? "< INVERT PITCH: %s >" : "INVERT PITCH: %s",
                      g_d64_opts.invert_pitch ? "YES" : "NO");
-        d64_font_draw_centered(160, 146, 1, g_front.sub_cursor == 3 ? sel_col : unsel_col, row_buf);
+        d64_font_draw_centered(160, 156, 1, g_front.sub_cursor == 4 ? sel_col : unsel_col, row_buf);
 
-        d64_font_draw_centered(160, 164, 1, g_front.sub_cursor == 4 ? sel_col : unsel_col,
-                               g_front.sub_cursor == 4 ? "> VIEW CONTROLS <" : "VIEW CONTROLS");
+        d64_font_draw_centered(160, 173, 1, g_front.sub_cursor == 5 ? sel_col : unsel_col,
+                               g_front.sub_cursor == 5 ? "> VIEW CONTROLS <" : "VIEW CONTROLS");
         d64_font_draw_centered(160, 216, 1, 0x8c71u, "A: TOGGLE   B: BACK");
     } else if (g_front.screen == D64_FRONT_CONTROLS) {
         draw_slim_frame(24, 32, 272, 168, 0x7bdfu);

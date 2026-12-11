@@ -139,3 +139,20 @@ The entire frontend lives in a 12 KiB (3-page) `tlbcode` unit (`engine/ui/front.
   - Emit all pages per `$S<lvl>` screen (`max_pages = 6`, not `2`) so all 23 robot showcase pages across Levels `1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 17, 21` are included (`6 intro + 23 robot + 4 credits + 4 ending = 37` pages `<= D64_BRF_MAX_PAGES`).
   - Map Descent 2 alphabetic `$R<letter>` codes (case-insensitive) directly to their `DESCENT2.HAM` `robot_id`:
     - `A -> 24` (BPER Bot), `B -> 25` (Smelter), `D -> 26` (ICE Spindle), `E -> 27` (Bulk Destroyer), `F -> 28` (TRN Racer), `G -> 29` (Fox Attack Bot), `H -> 30` (Sidearm), `I -> 51` (LOU Guard), `J -> 33` (Guide-Bot), `K -> 36` (ITSC), `L -> 49` (Omega Defense Spawn), `M -> 38` (ITD), `N -> 37` (PEST), `O -> 50` (Sidearm Modula), `P -> 39` (PIG), `Q -> 63` (Spawn), `R -> 40` (Diamond Claw 2nd Gen), `S -> 43` (Seeker), `T -> 42` (Bandit / Thief-Bot), `U -> 44` (E-Bandit), `W -> 47` (Boarshead), `X -> 48` (Spider), `Y -> 41` (Red Hornet).
+
+## Texture Filtering Option
+
+- **Runtime Setting (`g_d64_opts.tex_filter`)**:
+  - `1` (default) = **`BILINEAR`** (N64 RDP hardware 3-point bilinear texture filtering via `FILTER_BILINEAR`).
+  - `0` = **`POINT`** (nearest-neighbor point sampling via `FILTER_POINT`, preserving crisp retro texels).
+- **GPU API (`include/d64/gpu.h`)**:
+  - `void d64_gpu_set_filter(int bilinear);` updates the GPU filter mode and invalidates the cached 3D RDP mode state so the next draw pass immediately applies `FILTER_BILINEAR` (when non-zero) or `FILTER_POINT` (when zero).
+  - Default after `d64_gpu_init()` is `1` (`FILTER_BILINEAR`).
+  - Applies to all 3D textured geometry (`set_3d_mode`) and scaled 2D CI8 blits (`d64_gpu_2d_blit_ci8`, `d64_gpu_2d_blit_ci8_sub`).
+  - For cutout 3D surfaces (`D64_GPU_CUTOUT`), alpha-compare uses threshold `128` (`50%`) rather than `1` so bilinearly filtered 1-bit alpha cutouts (fans, grates, powerups, weapon sprites) stay clean without dark border fringing, while remaining identical to `>= 1` under point sampling.
+  - On the flat-shaded host backend (`plat/host/gpu.c`), `d64_gpu_set_filter()` records the flag without altering host checksum behavior.
+- **UI & Persistence**:
+  - Exposed in the **Front-End Options** screen (`TEX FILTER: BILINEAR` / `TEX FILTER: POINT`, toggled with Left/Right/A/Start) and in the **In-Game Pause Menu** (`TEX FILTER: BILINEAR` / `POINT`, toggled live mid-frame with Left/Right/A).
+  - Persisted in the 1 KiB double-buffered SRAM Pilot Roster (`dst[7]` bit 7 = `1` when `POINT`, `0` when `BILINEAR`) so existing SRAM saves without bit 7 set automatically default to `BILINEAR` without breaking compatibility.
+  - Applied immediately on boot after `d64_save_init()` and on every option change via `d64_gpu_set_filter(g_d64_opts.tex_filter)`.
+

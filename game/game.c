@@ -28,7 +28,7 @@
 #define SHOT_OWNER_ROBOT     0xffu
 
 const d64_qw_capture_t *g_d64_qw_capture;
-d64_options_t g_d64_opts = { 0u, 1u, 1u, 0u };
+d64_options_t g_d64_opts = { 0u, 1u, 1u, 0u, 1u };
 static d64_game_state_t *gs;
 
 void d64_game_init(void)

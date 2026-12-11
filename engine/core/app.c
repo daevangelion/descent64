@@ -81,11 +81,11 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
 
     int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
     const d64_game_state_t *pgs = d64_game_state();
-    int box_y = is_d2 ? 20 : 28;
-    int box_h = is_d2 ? 198 : 182;
-    int step  = is_d2 ? 14 : 15;
-    int y0    = is_d2 ? 42 : 52;
-    uint8_t abort_idx = is_d2 ? 10u : 8u;
+    int box_y = is_d2 ? 14 : 22;
+    int box_h = is_d2 ? 210 : 196;
+    int step  = is_d2 ? 13 : 14;
+    int y0    = box_y + 22;
+    uint8_t abort_idx = is_d2 ? 11u : 9u;
 
     d64_gpu_2d_fill(68, box_y, 184, box_h, 0x1085u);
     d64_gpu_2d_fill(68, box_y, 184, 2, 0x5295u);
@@ -107,15 +107,17 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
     d64_font_draw(84, y0 + 6 * step, 1, cursor == 6 ? 0xffe1u : 0xdedbu, buf);
     d64_snprintf(buf, sizeof(buf), "%s INVERT PITCH: %s", cursor == 7 ? ">" : " ", g_d64_opts.invert_pitch ? "YES" : "NO");
     d64_font_draw(84, y0 + 7 * step, 1, cursor == 7 ? 0xffe1u : 0xdedbu, buf);
+    d64_snprintf(buf, sizeof(buf), "%s TEX FILTER: %s", cursor == 8 ? ">" : " ", g_d64_opts.tex_filter ? "BILINEAR" : "POINT");
+    d64_font_draw(84, y0 + 8 * step, 1, cursor == 8 ? 0xffe1u : 0xdedbu, buf);
     if (is_d2) {
         const d64_ship_t *p0 = pgs ? &pgs->players[0] : NULL;
         const char *hl_st = (p0 && (p0->d2_flags & D64_D2_HEADLIGHT))
                                 ? ((p0->d2_flags & D64_D2_HEADLIGHT_ON) ? "ON" : "OFF")
                                 : "--";
-        d64_snprintf(buf, sizeof(buf), "%s HEADLIGHT: %s", cursor == 8 ? ">" : " ", hl_st);
-        d64_font_draw(84, y0 + 8 * step, 1, cursor == 8 ? 0xffe1u : 0xdedbu, buf);
-        d64_font_draw(84, y0 + 9 * step, 1, cursor == 9 ? 0x07ffu : 0xdedbu,
-                      cursor == 9 ? "> CONVERT EN->SH" : "  CONVERT EN->SH");
+        d64_snprintf(buf, sizeof(buf), "%s HEADLIGHT: %s", cursor == 9 ? ">" : " ", hl_st);
+        d64_font_draw(84, y0 + 9 * step, 1, cursor == 9 ? 0xffe1u : 0xdedbu, buf);
+        d64_font_draw(84, y0 + 10 * step, 1, cursor == 10 ? 0x07ffu : 0xdedbu,
+                      cursor == 10 ? "> CONVERT EN->SH" : "  CONVERT EN->SH");
     }
     d64_font_draw(84, y0 + (int)abort_idx * step, 1, cursor == abort_idx ? 0xf801u : 0xdedbu,
                   cursor == abort_idx ? "> ABORT TO MENU" : "  ABORT TO MENU");
@@ -123,6 +125,141 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
     if (status_msg && status_msg[0])
         d64_font_draw_centered(160, box_y + box_h - 14, 1, status_col, status_msg);
 }
+
+#if defined(D64_PLAYTHROUGH) && D64_PLAYTHROUGH
+
+static void run_playthrough(void)
+{
+    uint32_t pt_frame = 0u;
+    uint32_t f;
+    d64_match_t match;
+
+    d64_render_set_interp(0u);
+
+    /* 1. Title Screen (30 frames = 1.0 s @ 30 Hz). */
+    code_loading_begin();
+    code_load("front");
+    code_loading_end();
+    (void)code_call("front", D64_FRONT_OP_INIT << 16);
+    g_front.screen = D64_FRONT_TITLE;
+    log_printf("PT_MUSIC %lu DESCENT\n", (unsigned long)pt_frame);
+    for (f = 0u; f < 30u; ++f) {
+        d64_io_frame();
+        code_frame(pt_frame + 1u);
+        (void)code_call("front", D64_FRONT_OP_DRAW << 16);
+        d64_gpu_finish();
+        sys_shot("pt");
+        pt_frame++;
+    }
+
+    /* 2. Briefing Screen with spinning 3D robot preview (75 frames = 2.5 s). */
+    {
+        uint32_t robot_bp = 0u;
+        uint32_t bp;
+        for (bp = 0u; g_front.brf_pages && bp < g_front.brf_count; ++bp) {
+            if (g_front.brf_pages[bp].robot_id >= 0) {
+                robot_bp = bp;
+                break;
+            }
+        }
+        g_front.screen       = D64_FRONT_BRIEFING;
+        g_front.brf_instant  = 0u;
+        g_front.brf_page     = (uint8_t)robot_bp;
+        g_front.brf_end_page = (uint8_t)robot_bp;
+        g_front.brf_chars    = 0u;
+        g_front.brf_spin     = 0u;
+        g_front.brf_ver++;
+        memset(&g_front.cur_pad, 0, sizeof(g_front.cur_pad));
+        log_printf("PT_MUSIC %lu BRIEFING\n", (unsigned long)pt_frame);
+        for (f = 0u; f < 75u; ++f) {
+            d64_io_frame();
+            code_frame(pt_frame + 1u);
+            memset(&g_front.cur_pad, 0, sizeof(g_front.cur_pad));
+            (void)code_call("front", D64_FRONT_OP_UPDATE << 16);
+            if (g_front.brf_chars < 4000u)
+                g_front.brf_chars++;
+            (void)code_call("front", D64_FRONT_OP_DRAW << 16);
+            d64_gpu_finish();
+            sys_shot("pt");
+            pt_frame++;
+        }
+    }
+
+    code_loading_begin();
+    code_unload("front");
+    code_loading_end();
+
+    /* 3. Level 1 Gameplay (level_index = 0, difficulty = 0 Trainee, 1P solo live). */
+    if (d64_res_load_level(0u) != 0)
+        sys_error("playthrough: failed loading level 0");
+    memset(&match, 0, sizeof(match));
+    match.mode          = D64_MODE_SOLO;
+    match.players       = 1u;
+    match.local_players = 1u;
+    match.difficulty    = 0u;
+    match.flags         = 0u;
+    d64_game_start_match(d64_res_level(), &match);
+
+    code_loading_begin();
+    code_load("test");
+    code_loading_end();
+    pt_frame = code_call("test", (3u << 24) | (pt_frame & 0xffffffu));
+    code_loading_begin();
+    code_unload("test");
+    code_loading_end();
+
+    /* 4. Mission Tally Screen (60 frames = 2.0 s). */
+    {
+        const d64_game_state_t *gs = d64_game_state();
+        const d64_ship_t *sh = &gs->players[0];
+        uint32_t sh_bonus = (sh->shields > 0 ? (uint32_t)sh->shields * 10u : 0u) +
+                            (sh->energy > 0 ? (uint32_t)sh->energy * 5u : 0u);
+        uint16_t kills = gs->robots_destroyed;
+        uint32_t score = sh->score + sh_bonus;
+        uint8_t complete = gs->level_complete ? 1u : 0u;
+
+        g_front.tally.level_index      = (uint16_t)gs->level_index;
+        g_front.tally.robots_killed    = gs->robots_destroyed;
+        g_front.tally.robots_total     = gs->robots_total;
+        g_front.tally.hostages_rescued = gs->hostages_rescued;
+        g_front.tally.hostages_total   = gs->hostages_total;
+        g_front.tally.shields          = sh->shields;
+        g_front.tally.energy           = sh->energy;
+        g_front.tally.ticks            = gs->tick;
+        g_front.tally.score_before     = sh->score;
+        g_front.tally.bonus_score      = sh_bonus;
+        g_front.tally.score_after      = score;
+        g_front.tally_unlocked_new     = complete;
+        g_front.tally_secret_exit      = 0u;
+
+        d64_gpu_finish();
+        d64_res_unload_level();
+        code_loading_begin();
+        code_load("front");
+        code_loading_end();
+        (void)code_call("front", D64_FRONT_OP_TALLY << 16);
+        for (f = 0u; f < 60u; ++f) {
+            d64_io_frame();
+            code_frame(pt_frame + 1u);
+            (void)code_call("front", D64_FRONT_OP_DRAW << 16);
+            d64_gpu_finish();
+            sys_shot("pt");
+            pt_frame++;
+        }
+        code_loading_begin();
+        code_unload("front");
+        code_loading_end();
+
+        log_printf("PLAYTHROUGH %s frames=%lu kills=%u score=%lu complete=%u\n",
+                   complete ? "PASS" : "FAIL",
+                   (unsigned long)pt_frame, (unsigned)kills,
+                   (unsigned long)score, (unsigned)complete);
+        log_flush();
+        sys_quit(complete ? 0 : 1);
+    }
+}
+
+#else
 
 /* Verify every demo level (1..7) loads inside 4 MiB pools, unlocks exit on reactor/boss kill,
  * and completes cleanly upon entering the exit trigger. */
@@ -706,6 +843,8 @@ static void run_selftest(void)
     sys_quit(pass ? 0 : 1);
 }
 
+#endif /* !D64_PLAYTHROUGH */
+
 static void launch_selected_level(uint8_t *split_active, const d64_ship_t *carry_ships, uint8_t carry_count)
 {
     d64_match_t m;
@@ -805,6 +944,7 @@ void d64_app_run(int selftest)
     d64_music_init();
     d64_game_init();
     d64_save_init();
+    d64_gpu_set_filter(g_d64_opts.tex_filter);
     d64_music_volume(g_d64_opts.music_on ? 200u : 0u);
 
     const uint8_t *sfx_base = NULL;
@@ -813,7 +953,11 @@ void d64_app_run(int selftest)
     sys_snd_init(sfx_base, sfx_hdr);
 
     if (selftest) {
+#if defined(D64_PLAYTHROUGH) && D64_PLAYTHROUGH
+        run_playthrough();
+#else
         run_selftest();
+#endif
         return;
     }
 
@@ -973,8 +1117,8 @@ void d64_app_run(int selftest)
                     }
                 } else {
                     int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
-                    uint8_t nitems = is_d2 ? 11u : 9u;
-                    uint8_t abort_idx = is_d2 ? 10u : 8u;
+                    uint8_t nitems = is_d2 ? 12u : 10u;
+                    uint8_t abort_idx = is_d2 ? 11u : 9u;
                     if (p1_pressed & D64_BTN_D_UP)   pause_cursor = (uint8_t)((pause_cursor + nitems - 1u) % nitems);
                     if (p1_pressed & D64_BTN_D_DOWN) pause_cursor = (uint8_t)((pause_cursor + 1u) % nitems);
                     if (p1_pressed & D64_BTN_B)      paused = 0;
@@ -988,6 +1132,10 @@ void d64_app_run(int selftest)
                             d64_save_sync_options((uint8_t)sys_display_mode());
                         } else if (pause_cursor == 7u) {
                             g_d64_opts.invert_pitch ^= 1u;
+                            d64_save_sync_options((uint8_t)sys_display_mode());
+                        } else if (pause_cursor == 8u) {
+                            g_d64_opts.tex_filter ^= 1u;
+                            d64_gpu_set_filter(g_d64_opts.tex_filter);
                             d64_save_sync_options((uint8_t)sys_display_mode());
                         }
                     }
@@ -1027,7 +1175,11 @@ void d64_app_run(int selftest)
                         } else if (pause_cursor == 7u) {
                             g_d64_opts.invert_pitch ^= 1u;
                             d64_save_sync_options((uint8_t)sys_display_mode());
-                        } else if (is_d2 && pause_cursor == 8u) {
+                        } else if (pause_cursor == 8u) {
+                            g_d64_opts.tex_filter ^= 1u;
+                            d64_gpu_set_filter(g_d64_opts.tex_filter);
+                            d64_save_sync_options((uint8_t)sys_display_mode());
+                        } else if (is_d2 && pause_cursor == 9u) {
                             d64_game_state_t *mgs = d64_game_state_mut();
                             if (mgs && (mgs->players[0].d2_flags & D64_D2_HEADLIGHT)) {
                                 if (mgs->players[0].d2_flags & D64_D2_HEADLIGHT_ON) {
@@ -1047,7 +1199,7 @@ void d64_app_run(int selftest)
                                 pause_msg_col = 0xf801u;
                             }
                             pause_msg_ticks = 90u;
-                        } else if (is_d2 && pause_cursor == 9u) {
+                        } else if (is_d2 && pause_cursor == 10u) {
                             int conv = d64_game_use_converter(0u, 10);
                             if (conv > 0) {
                                 d64_snprintf(pause_msg, sizeof(pause_msg), "CONVERTED +%d SH!", conv);

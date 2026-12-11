@@ -42,6 +42,7 @@ static struct {
     uint64_t start_ticks;
     int clip_shift;
     int mode;
+    int tex_filter;
     int state_stale;
     int initialized;
     int in_frame;
@@ -131,9 +132,16 @@ void d64_gpu_init(void)
             sys_error("gpu: scratch alloc failed");
     }
     sys_heap_boot_pool_end();
+    gpu.tex_filter = 1;
     gpu.initialized = 1;
     log_printf("gpu: rsp_d3gpu registered overlay=%lu pak_async=%d\n",
                (unsigned long)gpu.overlay, sys_display_pak);
+}
+
+void d64_gpu_set_filter(int bilinear)
+{
+    gpu.tex_filter = bilinear ? 1 : 0;
+    gpu.mode = -1;
 }
 
 static void set_3d_mode(int flags, int flat)
@@ -145,7 +153,7 @@ static void set_3d_mode(int flags, int flat)
     rdpq_mode_begin();
     if (gpu.mode < 0) {
         rdpq_mode_persp(true);
-        rdpq_mode_filter(FILTER_BILINEAR);
+        rdpq_mode_filter(gpu.tex_filter ? FILTER_BILINEAR : FILTER_POINT);
         rdpq_mode_antialias(AA_NONE);
         rdpq_mode_dithering(DITHER_NONE_NONE);
         rdpq_mode_zbuf(true, true);
@@ -162,7 +170,7 @@ static void set_3d_mode(int flags, int flat)
             rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, SHADE, 0), (0, 0, 0, TEX0)));
     }
     if (changed & D64_GPU_CUTOUT)
-        rdpq_mode_alphacompare((flags & D64_GPU_CUTOUT) ? 1 : 0);
+        rdpq_mode_alphacompare((flags & D64_GPU_CUTOUT) ? 128 : 0);
     if (changed & D64_GPU_TRANSLUCENT) {
         if (flags & D64_GPU_TRANSLUCENT) {
             /* 1-cycle constant-alpha blend (NEVER RDPQ_BLENDER_ADDITIVE, which wraps RGB). */
@@ -605,7 +613,10 @@ void d64_gpu_2d_blit_ci8(const uint8_t *pixels, const uint16_t *tlut,
     float sy = ((float)dst_h * (float)sh) / ((float)D64_HEIGHT * (float)src_h);
     surface_t surf = surface_make_linear((void *)pixels, FMT_CI8, (uint32_t)src_w, (uint32_t)src_h);
     rdpq_set_mode_standard();
+    rdpq_mode_begin();
     rdpq_mode_tlut(TLUT_RGBA16);
+    rdpq_mode_filter(gpu.tex_filter ? FILTER_BILINEAR : FILTER_POINT);
+    rdpq_mode_end();
     rdpq_tex_upload_tlut((void *)tlut, 0, 256);
     rdpq_tex_blit(&surf, x0, y0, &(rdpq_blitparms_t){ .scale_x = sx, .scale_y = sy });
     gpu.in_2d = 1;
@@ -643,7 +654,10 @@ void d64_gpu_2d_blit_ci8_sub(const uint8_t *pixels, const uint16_t *tlut,
     surface_t surf = surface_make_linear((void *)pixels, FMT_CI8, (uint32_t)src_w, (uint32_t)src_h);
     rdpq_set_scissor(cx0, cy0, cx1, cy1);
     rdpq_set_mode_standard();
+    rdpq_mode_begin();
     rdpq_mode_tlut(TLUT_RGBA16);
+    rdpq_mode_filter(gpu.tex_filter ? FILTER_BILINEAR : FILTER_POINT);
+    rdpq_mode_end();
     rdpq_tex_upload_tlut((void *)tlut, 0, 256);
     rdpq_tex_blit(&surf, x0, y0, &(rdpq_blitparms_t){ .scale_x = sx, .scale_y = sy });
     rdpq_set_scissor(0, 0, sw, sh);

@@ -25,11 +25,19 @@ HOST_CC ?= gcc
 WASM_CC ?= clang
 PYTHON  ?= python3
 D64_TEST ?= 0
+D64_PLAYTHROUGH ?= 0
 D64_DATA ?= data/d1
 D64_SF2  ?=
 
+ifeq ($(D64_PLAYTHROUGH),1)
+D64_TEST := 1
+endif
+
 WARN := -Wall -Wextra -Werror
 COMMON := -I. -Iinclude -I$(GEN) -I$(N64MIDI_DIR)/include -ffp-contract=off -fno-fast-math
+ifeq ($(D64_PLAYTHROUGH),1)
+COMMON += -DD64_PLAYTHROUGH=1
+endif
 PREFIX_MAP_FLAGS := \
 	$(if $(HOME),-ffile-prefix-map=$(HOME)=/build) \
 	-ffile-prefix-map=$(BUILD_DIR)=/build \
@@ -137,7 +145,7 @@ cook: $(PACK)
 # --- 32-bit host build (-m32, strict C99, links libn64midi-host.a) ---
 HOST_BIN  := $(BUILD_DIR)/d64-host
 HOST_OBJS := $(patsubst %.c,$(BUILD_DIR)/host/%.o,$(HOST_SRCS))
-HOST_CFLAGS := -std=c99 -m32 -O2 -g $(WARN) $(COMMON) -DD64_HOST=1 -DN64MIDI_HOST=1
+HOST_CFLAGS := -std=c99 -m32 -O2 -g $(WARN) $(COMMON) -DD64_HOST=1 -DN64MIDI_HOST=1 $(if $(filter 1,$(D64_PLAYTHROUGH)),-DD64_TEST=1)
 
 $(BUILD_DIR)/host/%.o: %.c $(GEN)/units.h
 	@mkdir -p $(dir $@)

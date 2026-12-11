@@ -5,6 +5,7 @@
  * - Canonical big-endian serialization + IEEE 802.3 CRC32 verification
  * - Zero post-boot heap allocations (static 16-byte-aligned staging buffer in .bss). */
 #include <string.h>
+#include "d64/gpu.h"
 #include "d64/save.h"
 #include "engine/core/sys.h"
 
@@ -15,6 +16,7 @@ typedef struct {
     uint8_t     music_source;
     uint8_t     sfx_on;
     uint8_t     invert_pitch;
+    uint8_t     tex_filter;
     uint8_t     display_mode;
     uint8_t     last_copy; /* 0 = Copy A, 1 = Copy B */
     d64_pilot_t pilots[D64_SAVE_MAX_PILOTS];
@@ -100,6 +102,7 @@ static void init_default_roster(void)
     s_roster.music_source = D64_MUSIC_SRC_AUTO;
     s_roster.sfx_on       = 1u;
     s_roster.invert_pitch = 0u;
+    s_roster.tex_filter   = 1u;
     s_roster.display_mode = 0u;
     s_roster.last_copy    = 0u;
     init_default_pilot(&s_roster.pilots[0], 0u, "PILOT 1");
@@ -118,7 +121,8 @@ static void pack_roster_record(uint8_t dst[D64_SAVE_ROSTER_SIZE])
                           ((s_roster.sfx_on ? 1u : 0u) << 1) |
                           ((s_roster.invert_pitch ? 1u : 0u) << 2) |
                           (((s_roster.display_mode > 2u ? 0u : s_roster.display_mode) & 3u) << 3) |
-                          (((s_roster.music_source <= D64_MUSIC_SRC_SD_MIDI ? s_roster.music_source : 0u) & 3u) << 5));
+                          (((s_roster.music_source <= D64_MUSIC_SRC_SD_MIDI ? s_roster.music_source : 0u) & 3u) << 5) |
+                          ((s_roster.tex_filter ? 0u : 1u) << 7));
     dst[7] = opt_flags;
     put_be32(dst + 8, s_roster.seq);
 
@@ -196,6 +200,7 @@ static void unpack_roster_record(const uint8_t src[D64_SAVE_ROSTER_SIZE])
         s_roster.music_source = D64_MUSIC_SRC_AUTO;
     s_roster.sfx_on       = (opt_flags & 2u) ? 1u : 0u;
     s_roster.invert_pitch = (opt_flags & 4u) ? 1u : 0u;
+    s_roster.tex_filter   = (opt_flags & 0x80u) ? 0u : 1u;
     s_roster.display_mode = (uint8_t)((opt_flags >> 3) & 3u);
     if (s_roster.display_mode > 2u)
         s_roster.display_mode = 0u;
@@ -358,6 +363,8 @@ void d64_save_init(void)
     g_d64_opts.music_source = s_roster.music_source;
     g_d64_opts.sfx_on       = s_roster.sfx_on;
     g_d64_opts.invert_pitch = s_roster.invert_pitch;
+    g_d64_opts.tex_filter   = s_roster.tex_filter;
+    d64_gpu_set_filter(g_d64_opts.tex_filter);
     {
         d64_game_state_t *mut = d64_game_state_mut();
         if (mut)
@@ -451,7 +458,9 @@ void d64_save_sync_options(uint8_t display_mode)
                                 ? g_d64_opts.music_source : D64_MUSIC_SRC_AUTO;
     s_roster.sfx_on       = g_d64_opts.sfx_on ? 1u : 0u;
     s_roster.invert_pitch = g_d64_opts.invert_pitch ? 1u : 0u;
+    s_roster.tex_filter   = g_d64_opts.tex_filter ? 1u : 0u;
     s_roster.display_mode = display_mode <= 2u ? display_mode : 0u;
+    d64_gpu_set_filter(g_d64_opts.tex_filter);
     {
         d64_game_state_t *mut = d64_game_state_mut();
         if (mut)

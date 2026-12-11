@@ -85,6 +85,7 @@ typedef struct {
 } d64_gpu_counts_t;
 
 void d64_gpu_init(void);
+void d64_gpu_set_filter(int bilinear);
 void d64_gpu_frame_begin(uint16_t clear_rgba5551, int clear_depth);
 void d64_gpu_frame_begin_keep(int attach_zbuf);
 unsigned d64_gpu_surface_index(void);

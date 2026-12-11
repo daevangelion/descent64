@@ -353,3 +353,14 @@ Because the N64 RDP edge walker always rasterizes triangles top-to-bottom starti
     - **Robot Joint Animations**: advance `anim_t` smoothly between 30 Hz ticks (`min(255, anim_t + ((step * interp_q8) >> 8))`) so articulated robot arms/turrets/legs swing smoothly at up to 60 FPS.
     - **Sliding Wall & Forcefield UVs**: compute UV offsets from `(tick << 8) + interp_q8` (`>> 8`) so lava, water, and forcefields scroll smoothly at 60 FPS.
     - **Flying Projectiles & Tumbling Debris**: extrapolate non-stuck projectile positions by `(vel / 30) * interp_q8 >> 8` and advance explosion/sprite frames cleanly across sub-ticks.
+
+
+## Automated Level 1 Playthrough Capture (`D64_PLAYTHROUGH=1`)
+
+- **Build-Gated Harness (`D64_PLAYTHROUGH=1`, default `0`)**:
+  - Compiled exclusively when `D64_PLAYTHROUGH=1` (zero bytes added to standard cart builds), placed in `.tlbcode.test` (`engine/code/test.c`).
+  - Plays a real, unscripted, 6-DOF virtual-pilot playthrough of Level 1 (`level_index = 0`) on `TRAINEE` difficulty:
+    1. Brief Title screen (`30` frames) and Briefing screen with spinning 3D robot preview (`90` frames).
+    2. Real-time BFS-guided 6-DOF flight through Level 1 using genuine `d64_game_tick()` and `d64_pad_t` inputs (never teleporting):
+       - Engages nearby hostile robots with LOS using lasers/missiles, fires flares in corridors, collects reachable keys (`POW 4/5/6`), shoots shootable switches/doors blocking progression, destroys the Reactor, and flies all the way through the 4-stage escape tunnel + exterior explosion + Mission Tally (`60` frames).
+    3. Captures every rendered frame (`30 Hz` locked, `sys_shot()`) and emits structured `PT_MUSIC <frame> <song>` and `PT_SFX <frame> <sfx_id> <vol> <pan>` lines to the harness log so an offline host tool (`tools/run/make_playthrough_video.py`) can mix the cooked `DSFX` sound effects + `FluidR3_GM` WAV soundtrack into a synchronized 30 fps H.264/AAC `.mp4` video.

@@ -17,6 +17,7 @@ static d64_gpu_xform_t cur_xf;
 static d64_gpu_material_t cur_mat;
 static d64_gpu_counts_t cur_cnt;
 static int in_frame;
+static int tex_filter = 1;
 static const uint8_t *last_tex;
 static const uint8_t *last_tlut;
 
@@ -25,7 +26,17 @@ static d64_gpu_part_t scratch_p[96];
 static uint8_t scratch_i[1536];
 static uint32_t sv_used, sp_used, si_used;
 
-void d64_gpu_init(void) { }
+void d64_gpu_init(void)
+{
+    tex_filter = 1;
+    (void)tex_filter;
+}
+
+void d64_gpu_set_filter(int bilinear)
+{
+    tex_filter = bilinear ? 1 : 0;
+    (void)tex_filter;
+}
 
 void d64_gpu_frame_begin(uint16_t clear_rgba5551, int clear_depth)
 {

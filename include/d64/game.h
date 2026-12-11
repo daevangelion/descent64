@@ -133,6 +133,7 @@ typedef struct {
     uint8_t music_on;     /* 1=on, 0=muted */
     uint8_t sfx_on;       /* 1=on, 0=muted */
     uint8_t music_source; /* D64_MUSIC_SRC_AUTO, D64_MUSIC_SRC_MIDI, or D64_MUSIC_SRC_SD_MIDI */
+    uint8_t tex_filter;   /* 1=BILINEAR (default), 0=POINT */
 } d64_options_t;
 
 typedef struct {

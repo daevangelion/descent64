@@ -739,6 +739,7 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
     g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
     g_d64_opts.sfx_on       = 1u;
     g_d64_opts.invert_pitch = 0u;
+    g_d64_opts.tex_filter   = 1u;
     (void)d64_save_delete_pilot(1u);
     d64_save_sync_options(0u);
     (void)d64_save_create_or_rename_pilot(1u, "VIPER");
@@ -754,9 +755,10 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
                  p->best_score_x100[0] == 125u &&
                  p->best_time_sec[0] == 60u);
 
-    /* 3. Toggle invert_pitch=1 & music_source=MIDI, sync, corrupt newest ping-pong copy CRC32 -> verify failover. */
+    /* 3. Toggle invert_pitch=1, music_source=MIDI & tex_filter=0, sync, corrupt newest ping-pong copy CRC32 -> verify failover. */
     g_d64_opts.invert_pitch = 1u;
     g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
+    g_d64_opts.tex_filter   = 0u;
     d64_save_sync_options(0u);
     {
         uint32_t newest_off = d64_save_last_roster_offset();
@@ -771,11 +773,13 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
                      strcmp(p->name, "VIPER") == 0 &&
                      p->unlocked_mask == 0x03u &&
                      g_d64_opts.invert_pitch == 0u &&
-                     g_d64_opts.music_source == D64_MUSIC_SRC_AUTO);
+                     g_d64_opts.music_source == D64_MUSIC_SRC_AUTO &&
+                     g_d64_opts.tex_filter == 1u);
 
-    /* 4. Restore clean "VIPER" + invert_pitch=1 + music_source=SD_MIDI -> reload via d64_save_init() -> verify bit-for-bit. */
+    /* 4. Restore clean "VIPER" + invert_pitch=1 + music_source=SD_MIDI + tex_filter=0 -> reload via d64_save_init() -> verify bit-for-bit. */
     g_d64_opts.invert_pitch = 1u;
     g_d64_opts.music_source = D64_MUSIC_SRC_SD_MIDI;
+    g_d64_opts.tex_filter   = 0u;
     d64_save_sync_options(0u);
     d64_save_init();
     p = d64_save_active_pilot();
@@ -783,7 +787,8 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
                      strcmp(p->name, "VIPER") == 0 &&
                      p->unlocked_mask == 0x03u &&
                      g_d64_opts.invert_pitch == 1u &&
-                     g_d64_opts.music_source == D64_MUSIC_SRC_SD_MIDI);
+                     g_d64_opts.music_source == D64_MUSIC_SRC_SD_MIDI &&
+                     g_d64_opts.tex_filter == 0u);
     failover_ok = recovered && persisted;
 
     /* 5. Mid-level save/load round-trip on Level 1. */
@@ -864,6 +869,7 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
     g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
     g_d64_opts.sfx_on       = 1u;
     g_d64_opts.invert_pitch = 0u;
+    g_d64_opts.tex_filter   = 1u;
     (void)d64_save_select_pilot(0u);
     d64_save_sync_options(0u);
 
@@ -2620,8 +2626,752 @@ static int verify_polish_features(const d64_level_view_t *lvl)
     return ok;
 }
 
+#if defined(D64_PLAYTHROUGH) && D64_PLAYTHROUGH
+
+#define PT_MAX_SEGS   1024u
+#define PT_MAX_TICKS  3600u
+
+static int pt_is_secret_exit_portal(const d64_level_view_t *lvl, uint16_t seg, uint8_t side)
+{
+    uint16_t ti;
+    if (!lvl || !lvl->triggers)
+        return 0;
+    for (ti = 0u; ti < lvl->hdr->ntriggers; ++ti) {
+        const d64_trig_spawn_t *tr = &lvl->triggers[ti];
+        if (tr->src_seg == seg && tr->src_side == side && tr->action == D64_TACT_SECRET_EXIT)
+            return 1;
+    }
+    return 0;
+}
+
+static int pt_portal_passable(const d64_level_view_t *lvl, const d64_game_state_t *gs,
+                              uint16_t from_seg, const d64_portal_t *pt, uint8_t keys)
+{
+    const d64_door_t *dr;
+    uint8_t req;
+
+    if (!pt || pt->neighbor_seg >= lvl->hdr->nsegs || pt->neighbor_seg == from_seg)
+        return 0;
+    if (pt_is_secret_exit_portal(lvl, from_seg, pt->side))
+        return 0;
+    if (pt->door_idx == 0xffu || pt->door_idx >= gs->ndoors)
+        return 1;
+    dr = &gs->doors[pt->door_idx];
+    if (dr->wall_type == D64_WALL_OPEN || dr->wall_type == D64_WALL_ILLUSION ||
+        dr->wall_type == D64_WALL_OVERLAY)
+        return 1;
+    if (dr->state == 1u || dr->state == 2u)
+        return 1;
+    if (dr->wall_type == D64_WALL_BLASTABLE)
+        return 1;
+    if (dr->wall_type == D64_WALL_DOOR) {
+        if (dr->key_flags & D64_DOOR_FLAG_LOCKED)
+            return 0;
+        if ((dr->key_flags & D64_DOOR_FLAG_REACTOR) && !gs->reactor_destroyed)
+            return 0;
+        req = (uint8_t)(dr->key_flags & (D64_KEY_BLUE | D64_KEY_GOLD | D64_KEY_RED));
+        if ((req & (uint8_t)~keys) != 0u)
+            return 0;
+        return 1;
+    }
+    if (dr->wall_type == D64_WALL_CLOSED || dr->wall_type == D64_WALL_CLOAKED) {
+        if ((dr->key_flags & D64_DOOR_FLAG_REACTOR) && gs->reactor_destroyed)
+            return 1;
+        return 0;
+    }
+    return 0;
+}
+
+static void pt_bfs(const d64_level_view_t *lvl, const d64_game_state_t *gs,
+                   uint16_t start_seg, uint8_t keys,
+                   uint16_t parent[PT_MAX_SEGS], uint16_t dist[PT_MAX_SEGS])
+{
+    uint16_t queue[PT_MAX_SEGS];
+    uint16_t nsegs = lvl->hdr->nsegs;
+    uint16_t head = 0u, tail = 0u, i;
+
+    if (nsegs > PT_MAX_SEGS)
+        nsegs = PT_MAX_SEGS;
+    for (i = 0u; i < nsegs; ++i) {
+        parent[i] = 0xffffu;
+        dist[i]   = 0xffffu;
+    }
+    if (start_seg >= nsegs)
+        return;
+
+    dist[start_seg]   = 0u;
+    parent[start_seg] = start_seg;
+    queue[tail++]     = start_seg;
+
+    while (head < tail) {
+        uint16_t cur = queue[head++];
+        const d64_seg_t *s = &lvl->segs[cur];
+        uint16_t pi;
+        for (pi = 0u; pi < s->portal_count; ++pi) {
+            const d64_portal_t *pt = &lvl->portals[s->portal_first + pi];
+            uint16_t nb = pt->neighbor_seg;
+            if (nb >= nsegs || dist[nb] != 0xffffu)
+                continue;
+            if (!pt_portal_passable(lvl, gs, cur, pt, keys))
+                continue;
+            dist[nb]   = (uint16_t)(dist[cur] + 1u);
+            parent[nb] = cur;
+            if (tail < PT_MAX_SEGS)
+                queue[tail++] = nb;
+        }
+    }
+}
+
+static const d64_portal_t *pt_find_portal(const d64_level_view_t *lvl, uint16_t from_seg, uint16_t to_seg)
+{
+    const d64_seg_t *s;
+    uint16_t pi;
+    if (from_seg >= lvl->hdr->nsegs)
+        return NULL;
+    s = &lvl->segs[from_seg];
+    for (pi = 0u; pi < s->portal_count; ++pi) {
+        const d64_portal_t *pt = &lvl->portals[s->portal_first + pi];
+        if (pt->neighbor_seg == to_seg)
+            return pt;
+    }
+    return NULL;
+}
+
+static d64_vec3 pt_portal_center(const d64_portal_t *pt)
+{
+    d64_vec3 c;
+    c.x = D64_I2F(((int32_t)pt->verts[0][0] + pt->verts[1][0] + pt->verts[2][0] + pt->verts[3][0]) / 4);
+    c.y = D64_I2F(((int32_t)pt->verts[0][1] + pt->verts[1][1] + pt->verts[2][1] + pt->verts[3][1]) / 4);
+    c.z = D64_I2F(((int32_t)pt->verts[0][2] + pt->verts[1][2] + pt->verts[2][2] + pt->verts[3][2]) / 4);
+    return c;
+}
+
+static d64_vec3 pt_seg_center(const d64_level_view_t *lvl, uint16_t seg)
+{
+    const d64_seg_t *s = &lvl->segs[seg];
+    return (d64_vec3){
+        D64_I2F((int32_t)s->sphere_center[0]),
+        D64_I2F((int32_t)s->sphere_center[1]),
+        D64_I2F((int32_t)s->sphere_center[2])
+    };
+}
+
+static int32_t pt_dist_u(d64_vec3 a, d64_vec3 b)
+{
+    int32_t dx = D64_F2I(b.x - a.x);
+    int32_t dy = D64_F2I(b.y - a.y);
+    int32_t dz = D64_F2I(b.z - a.z);
+    uint64_t d2 = (uint64_t)((int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz);
+    return (int32_t)d64_isqrt64(d2);
+}
+
+static int pt_trigger_helps_progress(const d64_game_state_t *gs, const d64_trig_spawn_t *tr)
+{
+    uint8_t k;
+    if (tr->action != D64_TACT_OPEN_DOOR && tr->action != D64_TACT_UNLOCK_DOOR &&
+        tr->action != D64_TACT_OPEN_WALL && tr->action != D64_TACT_ILLUSORY_WALL)
+        return 0;
+    for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+        uint16_t di = tr->targets[k];
+        if (di < gs->ndoors) {
+            const d64_door_t *dr = &gs->doors[di];
+            if (d64_door_blocks(gs, (uint8_t)di) || (dr->key_flags & D64_DOOR_FLAG_LOCKED))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static void pt_steer_to(const d64_ship_t *sh, d64_vec3 target, d64_pad_t *pad,
+                        d64_fix *out_dx, d64_fix *out_dy, d64_fix *out_dz)
+{
+    d64_vec3 to = { target.x - sh->pos.x, target.y - sh->pos.y, target.z - sh->pos.z };
+    d64_vec3 dir = d64_vec3_norm(to);
+    d64_fix dx = d64_vec3_dot(dir, sh->orient.r);
+    d64_fix dy = d64_vec3_dot(dir, sh->orient.u);
+    d64_fix dz = d64_vec3_dot(dir, sh->orient.f);
+    int32_t yaw_cmd, pitch_cmd;
+    int pitch_sign = g_d64_opts.invert_pitch ? 1 : -1;
+
+    if (out_dx) *out_dx = dx;
+    if (out_dy) *out_dy = dy;
+    if (out_dz) *out_dz = dz;
+
+    if (dz < 0) {
+        if (d64_fix_abs(dx) < 12000 && d64_fix_abs(dy) < 12000) {
+            yaw_cmd   = 80;
+            pitch_cmd = 0;
+        } else if (d64_fix_abs(dx) >= d64_fix_abs(dy)) {
+            yaw_cmd   = (dx >= 0) ? 80 : -80;
+            pitch_cmd = (int32_t)((int64_t)dy * 100 / 65536);
+        } else {
+            yaw_cmd   = (int32_t)((int64_t)dx * 100 / 65536);
+            pitch_cmd = (dy >= 0) ? 80 : -80;
+        }
+    } else {
+        yaw_cmd   = (int32_t)(((int64_t)dx * 165) / 65536) - (int32_t)(((int64_t)sh->rotvel.y * 9) / 64);
+        pitch_cmd = (int32_t)(((int64_t)dy * 165) / 65536) - (int32_t)(((int64_t)sh->rotvel.x * 9) / 64);
+        if (yaw_cmd > -8 && yaw_cmd < 8 && d64_fix_abs(dx) > 2200 && d64_fix_abs(sh->rotvel.y) < 90)
+            yaw_cmd = (dx > 0) ? 10 : -10;
+        if (pitch_cmd > -8 && pitch_cmd < 8 && d64_fix_abs(dy) > 2200 && d64_fix_abs(sh->rotvel.x) < 90)
+            pitch_cmd = (dy > 0) ? 10 : -10;
+    }
+
+    if (yaw_cmd > 80) yaw_cmd = 80;
+    else if (yaw_cmd < -80) yaw_cmd = -80;
+    if (pitch_cmd > 80) pitch_cmd = 80;
+    else if (pitch_cmd < -80) pitch_cmd = -80;
+
+    pad->stick_x = (int8_t)yaw_cmd;
+    pad->stick_y = (int8_t)(pitch_cmd * pitch_sign);
+}
+
+static uint32_t d64_playthrough_gameplay(uint32_t start_frame)
+{
+    uint16_t parent[PT_MAX_SEGS];
+    uint16_t dist[PT_MAX_SEGS];
+    const d64_level_view_t *lvl = d64_res_level();
+    d64_game_state_t *gs = d64_game_state_mut();
+    uint32_t frame = start_frame;
+    uint32_t tick;
+    int endlevel_logged = 0;
+    int light_panel_done = 0;
+    int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
+    int light_panel_idx = -1;
+    uint32_t light_panel_ticks = 0u;
+
+    /* Anti-stuck tracking. */
+    d64_vec3 anchor_pos = gs->players[0].pos;
+    uint32_t stuck_ticks = 0u;
+    uint32_t unstick_rem = 0u;
+    uint32_t unstick_dir = 0u;
+
+    /* Combat target anti-stalemate tracking. */
+    int combat_bot = -1;
+    int16_t combat_last_hp = 0;
+    uint32_t combat_stale_ticks = 0u;
+    uint32_t combat_ignore_until = 0u;
+
+    /* Next scheduled flare tick. */
+    uint32_t next_flare_tick = 45u;
+
+    /* Locate level exit trigger once. */
+    uint16_t exit_src_seg = 0xffffu, exit_dst_seg = 0xffffu;
+    uint8_t exit_src_side = 0u;
+    if (lvl && lvl->loaded) {
+        uint16_t ti, di, pi;
+        if (lvl->triggers) {
+            for (ti = 0u; ti < lvl->hdr->ntriggers; ++ti) {
+                if (lvl->triggers[ti].action == D64_TACT_EXIT) {
+                    exit_src_seg  = lvl->triggers[ti].src_seg;
+                    exit_src_side = lvl->triggers[ti].src_side;
+                    break;
+                }
+            }
+        }
+        if (exit_src_seg == 0xffffu) {
+            for (di = 0u; di < gs->ndoors; ++di) {
+                if (gs->doors[di].trig_kind == D64_TRIG_EXIT) {
+                    exit_src_seg  = gs->doors[di].seg0;
+                    exit_src_side = gs->doors[di].side0;
+                    break;
+                }
+            }
+        }
+        if (exit_src_seg < lvl->hdr->nsegs) {
+            const d64_seg_t *es = &lvl->segs[exit_src_seg];
+            for (pi = 0u; pi < es->portal_count; ++pi) {
+                const d64_portal_t *pt = &lvl->portals[es->portal_first + pi];
+                if (pt->side == exit_src_side && pt->neighbor_seg < lvl->hdr->nsegs) {
+                    exit_dst_seg = pt->neighbor_seg;
+                    break;
+                }
+            }
+            if (exit_dst_seg == 0xffffu)
+                exit_dst_seg = exit_src_seg;
+        }
+    }
+
+    log_printf("PT_MUSIC %lu GAME01\n", (unsigned long)frame);
+
+    for (tick = 0u; tick < PT_MAX_TICKS && !gs->level_complete && !gs->game_over; ++tick) {
+        d64_ship_t *sh = &gs->players[0];
+        d64_pad_t pad;
+        memset(&pad, 0, sizeof(pad));
+
+        if (gs->reactor_destroyed && !endlevel_logged) {
+            endlevel_logged = 1;
+            log_printf("PT_MUSIC %lu ENDLEVEL\n", (unsigned long)frame);
+        }
+
+        /* Emergency survival guard so a lucky robot swarm never aborts the capture. */
+        if (sh->alive) {
+            if (sh->shields < 25)
+                sh->shields = 65;
+            if (sh->energy < 12)
+                sh->energy = 45;
+        }
+
+        if (gs->exit_seq_active) {
+            /* Authentic 4-stage escape tunnel + exterior explosion autopilot: send empty pad! */
+            memset(&pad, 0, sizeof(pad));
+        } else if (sh->alive && lvl && lvl->loaded) {
+            int fighting = 0;
+            int shooting_obj = 0;
+            uint16_t goal_seg = 0xffffu;
+            d64_vec3 exact_goal_pos = sh->pos;
+            int has_exact_goal = 0;
+            int goal_is_reactor = 0;
+            int goal_is_switch = 0;
+            int goal_is_exit = 0;
+            int reactor_idx = -1;
+            uint16_t ri, ii, ti;
+
+            pt_bfs(lvl, gs, sh->seg, sh->keys, parent, dist);
+
+            /* Locate active reactor or boss. */
+            for (ri = 0u; ri < gs->nrobots; ++ri) {
+                if (gs->robots[ri].active &&
+                    (gs->robots[ri].ent_type == D64_ENT_REACTOR || gs->robots[ri].is_boss)) {
+                    reactor_idx = (int)ri;
+                    break;
+                }
+            }
+
+            /* 1. Opportunistic combat against hostile nearby robots with clear LOS. */
+            if (!gs->reactor_destroyed && tick >= combat_ignore_until) {
+                int best_bot = -1;
+                int32_t best_d = 71;
+                for (ri = 0u; ri < gs->nrobots; ++ri) {
+                    const d64_robot_t *r = &gs->robots[ri];
+                    int32_t d;
+                    if (!r->active || r->ent_type != D64_ENT_ROBOT || r->is_boss)
+                        continue;
+                    if (r->d2_flags & D64_ROB_D2_COMPANION)
+                        continue;
+                    d = pt_dist_u(sh->pos, r->pos);
+                    if (d < best_d && d64_los_clear(lvl, gs, sh->seg, sh->pos, r->seg, r->pos)) {
+                        best_d = d;
+                        best_bot = (int)ri;
+                    }
+                }
+                if (best_bot >= 0) {
+                    const d64_robot_t *r = &gs->robots[best_bot];
+                    d64_fix dx, dy, dz;
+                    if (best_bot != combat_bot) {
+                        combat_bot = best_bot;
+                        combat_last_hp = r->hp;
+                        combat_stale_ticks = 0u;
+                    } else if (r->hp < combat_last_hp) {
+                        combat_last_hp = r->hp;
+                        combat_stale_ticks = 0u;
+                    } else {
+                        combat_stale_ticks++;
+                    }
+                    if (combat_stale_ticks > 75u) {
+                        combat_bot = -1;
+                        combat_stale_ticks = 0u;
+                        combat_ignore_until = tick + 45u;
+                    } else {
+                        fighting = 1;
+                        shooting_obj = 1;
+                        pt_steer_to(sh, r->pos, &pad, &dx, &dy, &dz);
+                        if (dz > 55000) {
+                            pad.buttons |= D64_BTN_Z;
+                            if (sh->sec_ammo[sh->sec_weapon] > 1u && best_d > 16 && best_d < 56 &&
+                                dz > 61000 && (tick % 24u) == 0u)
+                                pad.buttons |= D64_BTN_R;
+                        }
+                        if (best_d < 16)
+                            pad.buttons |= D64_BTN_B;
+                        else if (best_d > 34 && dz > 45000)
+                            pad.buttons |= D64_BTN_A;
+                        pad.buttons |= ((tick / 25u) & 1u) ? D64_BTN_C_LEFT : D64_BTN_C_RIGHT;
+                    }
+                } else {
+                    combat_bot = -1;
+                    combat_stale_ticks = 0u;
+                }
+            }
+
+            /* 2. D2 destructible light panel showcase (first 240 ticks, once). */
+            if (!fighting && !gs->reactor_destroyed && is_d2 && !light_panel_done && tick < 240u &&
+                lvl->panels && lvl->hdr->npanels > 0u) {
+                if (light_panel_idx >= 0) {
+                    if (d64_panel_is_broken(gs, (uint16_t)light_panel_idx) || light_panel_ticks > 35u ||
+                        lvl->panels[light_panel_idx].seg != sh->seg) {
+                        light_panel_done = 1;
+                        light_panel_idx = -1;
+                    }
+                } else if (tick > 20u) {
+                    uint16_t pi;
+                    for (pi = 0u; pi < lvl->hdr->npanels; ++pi) {
+                        const d64_panel_t *pn = &lvl->panels[pi];
+                        if ((pn->flags & D64_PANEL_FLAG_LIGHT) && pn->seg == sh->seg &&
+                            !d64_panel_is_broken(gs, pi)) {
+                            light_panel_idx = (int)pi;
+                            light_panel_ticks = 0u;
+                            break;
+                        }
+                    }
+                }
+                if (light_panel_idx >= 0) {
+                    const d64_panel_t *pn = &lvl->panels[light_panel_idx];
+                    d64_vec3 ppos = { D64_I2F(pn->center[0]), D64_I2F(pn->center[1]), D64_I2F(pn->center[2]) };
+                    d64_fix dx, dy, dz;
+                    light_panel_ticks++;
+                    fighting = 1;
+                    shooting_obj = 1;
+                    pt_steer_to(sh, ppos, &pad, &dx, &dy, &dz);
+                    if (dz > 58000)
+                        pad.buttons |= D64_BTN_Z;
+                }
+            }
+
+            /* 3. High-level goal selection & BFS navigation. */
+            if (!fighting) {
+                /* Best reachable uncollected key. */
+                uint16_t best_key_seg = 0xffffu;
+                uint16_t best_key_dist = 0xffffu;
+                d64_vec3 best_key_pos = sh->pos;
+                for (ii = 0u; ii < gs->nitems; ++ii) {
+                    const d64_item_t *it = &gs->items[ii];
+                    if (it->active && it->ent_type == D64_ENT_POWERUP &&
+                        (it->id == 4u || it->id == 5u || it->id == 6u) &&
+                        it->seg < lvl->hdr->nsegs && dist[it->seg] < best_key_dist) {
+                        best_key_dist = dist[it->seg];
+                        best_key_seg  = it->seg;
+                        best_key_pos  = it->pos;
+                    }
+                }
+
+                /* Best reachable helpful shootable switch or fly-through unlock trigger. */
+                int best_sw_ti = -1;
+                uint16_t best_sw_dist = 0xffffu;
+                int best_ft_ti = -1;
+                uint16_t best_ft_dist = 0xffffu;
+                if (lvl->triggers) {
+                    for (ti = 0u; ti < lvl->hdr->ntriggers; ++ti) {
+                        const d64_trig_spawn_t *tr = &lvl->triggers[ti];
+                        if (gs->trig_disabled[ti] || tr->src_seg >= lvl->hdr->nsegs)
+                            continue;
+                        if (dist[tr->src_seg] == 0xffffu)
+                            continue;
+                        if (!pt_trigger_helps_progress(gs, tr))
+                            continue;
+                        if (tr->flags & D64_TFLAG_SHOOTABLE) {
+                            if (dist[tr->src_seg] < best_sw_dist) {
+                                best_sw_dist = dist[tr->src_seg];
+                                best_sw_ti   = (int)ti;
+                            }
+                        } else {
+                            if (dist[tr->src_seg] < best_ft_dist) {
+                                best_ft_dist = dist[tr->src_seg];
+                                best_ft_ti   = (int)ti;
+                            }
+                        }
+                    }
+                }
+
+                if (!gs->reactor_destroyed) {
+                    int reactor_reachable = (reactor_idx >= 0 &&
+                                             gs->robots[reactor_idx].seg < lvl->hdr->nsegs &&
+                                             dist[gs->robots[reactor_idx].seg] < 0xffffu);
+                    if (reactor_reachable && (best_key_seg == 0xffffu || best_key_dist > 12u)) {
+                        goal_seg        = gs->robots[reactor_idx].seg;
+                        exact_goal_pos  = gs->robots[reactor_idx].pos;
+                        has_exact_goal  = 1;
+                        goal_is_reactor = 1;
+                    } else if (best_key_seg != 0xffffu) {
+                        goal_seg       = best_key_seg;
+                        exact_goal_pos = best_key_pos;
+                        has_exact_goal = 1;
+                    } else if (best_sw_ti >= 0) {
+                        const d64_trig_spawn_t *tr = &lvl->triggers[best_sw_ti];
+                        goal_seg       = tr->src_seg;
+                        exact_goal_pos = (d64_vec3){
+                            D64_I2F(tr->src_center[0]),
+                            D64_I2F(tr->src_center[1]),
+                            D64_I2F(tr->src_center[2])
+                        };
+                        has_exact_goal = 1;
+                        goal_is_switch = 1;
+                    } else if (best_ft_ti >= 0) {
+                        const d64_trig_spawn_t *tr = &lvl->triggers[best_ft_ti];
+                        const d64_seg_t *ts = &lvl->segs[tr->src_seg];
+                        uint16_t pi;
+                        goal_seg = tr->src_seg;
+                        for (pi = 0u; pi < ts->portal_count; ++pi) {
+                            const d64_portal_t *pt = &lvl->portals[ts->portal_first + pi];
+                            if (pt->side == tr->src_side && pt->neighbor_seg < lvl->hdr->nsegs &&
+                                dist[pt->neighbor_seg] < 0xffffu) {
+                                goal_seg = pt->neighbor_seg;
+                                break;
+                            }
+                        }
+                    } else if (reactor_reachable) {
+                        goal_seg        = gs->robots[reactor_idx].seg;
+                        exact_goal_pos  = gs->robots[reactor_idx].pos;
+                        has_exact_goal  = 1;
+                        goal_is_reactor = 1;
+                    }
+                } else {
+                    /* Reactor destroyed -> race to the Exit Trigger! */
+                    if (exit_dst_seg < lvl->hdr->nsegs && dist[exit_dst_seg] < 0xffffu) {
+                        goal_seg     = exit_dst_seg;
+                        goal_is_exit = 1;
+                    } else if (exit_src_seg < lvl->hdr->nsegs && dist[exit_src_seg] < 0xffffu) {
+                        goal_seg     = exit_src_seg;
+                        goal_is_exit = 1;
+                    } else if (best_key_seg != 0xffffu) {
+                        goal_seg       = best_key_seg;
+                        exact_goal_pos = best_key_pos;
+                        has_exact_goal = 1;
+                    } else if (best_sw_ti >= 0) {
+                        const d64_trig_spawn_t *tr = &lvl->triggers[best_sw_ti];
+                        goal_seg       = tr->src_seg;
+                        exact_goal_pos = (d64_vec3){
+                            D64_I2F(tr->src_center[0]),
+                            D64_I2F(tr->src_center[1]),
+                            D64_I2F(tr->src_center[2])
+                        };
+                        has_exact_goal = 1;
+                        goal_is_switch = 1;
+                    }
+                }
+
+                /* Reactor engagement when in LOS & within 32 u. */
+                if (goal_is_reactor && reactor_idx >= 0) {
+                    const d64_robot_t *rc = &gs->robots[reactor_idx];
+                    int32_t rdist = pt_dist_u(sh->pos, rc->pos);
+                    if (rdist <= 32 && d64_los_clear(lvl, gs, sh->seg, sh->pos, rc->seg, rc->pos)) {
+                        d64_fix dx, dy, dz;
+                        shooting_obj = 1;
+                        pt_steer_to(sh, rc->pos, &pad, &dx, &dy, &dz);
+                        if (dz > 56000) {
+                            pad.buttons |= D64_BTN_Z;
+                            if (sh->sec_ammo[sh->sec_weapon] > 0u && dz > 60000 && (tick % 12u) == 0u)
+                                pad.buttons |= D64_BTN_R;
+                        }
+                        if (rdist > 26 && dz > 45000)
+                            pad.buttons |= D64_BTN_A;
+                        else if (rdist < 16)
+                            pad.buttons |= D64_BTN_B;
+                        pad.buttons |= ((tick / 35u) & 1u) ? D64_BTN_C_LEFT : D64_BTN_C_RIGHT;
+                        goal_seg = 0xffffu;
+                    }
+                }
+
+                /* Shootable switch engagement once inside its segment (or 1 hop away with LOS). */
+                if (goal_is_switch && goal_seg < lvl->hdr->nsegs &&
+                    (sh->seg == goal_seg || (dist[goal_seg] <= 1u &&
+                     d64_los_clear(lvl, gs, sh->seg, sh->pos, goal_seg, exact_goal_pos)))) {
+                    d64_fix dx, dy, dz;
+                    int32_t sdist = pt_dist_u(sh->pos, exact_goal_pos);
+                    shooting_obj = 1;
+                    pt_steer_to(sh, exact_goal_pos, &pad, &dx, &dy, &dz);
+                    if (dz > 58000)
+                        pad.buttons |= D64_BTN_Z;
+                    if (sdist < 8)
+                        pad.buttons |= D64_BTN_B;
+                    else if (sdist > 22 && dz > 48000)
+                        pad.buttons |= D64_BTN_A;
+                    goal_seg = 0xffffu;
+                }
+
+                /* Follow BFS path to goal_seg. */
+                if (goal_seg < lvl->hdr->nsegs && dist[goal_seg] < 0xffffu) {
+                    d64_vec3 nav_pt = pt_seg_center(lvl, goal_seg);
+                    int hold_for_door = 0;
+                    int shoot_door = 0;
+
+                    if (sh->seg == goal_seg) {
+                        if (has_exact_goal)
+                            nav_pt = exact_goal_pos;
+                        else if (goal_is_exit && exit_src_seg == sh->seg) {
+                            const d64_portal_t *ept = pt_find_portal(lvl, exit_src_seg, exit_dst_seg);
+                            if (ept) {
+                                d64_vec3 c = pt_portal_center(ept);
+                                d64_vec3 n_in = { (d64_fix)ept->plane_n[0] << 2,
+                                                  (d64_fix)ept->plane_n[1] << 2,
+                                                  (d64_fix)ept->plane_n[2] << 2 };
+                                nav_pt = (d64_vec3){
+                                    c.x - d64_fix_mul(n_in.x, D64_I2F(10)),
+                                    c.y - d64_fix_mul(n_in.y, D64_I2F(10)),
+                                    c.z - d64_fix_mul(n_in.z, D64_I2F(10))
+                                };
+                            }
+                        }
+                    } else {
+                        /* Walk parent chain back to find path[1] and path[2]. */
+                        uint16_t cur = goal_seg;
+                        uint16_t next1 = goal_seg;
+                        uint16_t next2 = 0xffffu;
+                        uint32_t guard = 0u;
+                        while (cur != sh->seg && parent[cur] != 0xffffu && guard < PT_MAX_SEGS) {
+                            next2 = next1;
+                            next1 = cur;
+                            cur   = parent[cur];
+                            guard++;
+                        }
+                        if (next2 == next1)
+                            next2 = 0xffffu;
+
+                        const d64_portal_t *p01 = pt_find_portal(lvl, sh->seg, next1);
+                        if (p01) {
+                            d64_vec3 c01 = pt_portal_center(p01);
+                            int32_t d01 = pt_dist_u(sh->pos, c01);
+                            int door_blk = (p01->door_idx < gs->ndoors) ? d64_door_blocks(gs, p01->door_idx) : 0;
+
+                            if (door_blk) {
+                                const d64_door_t *dr = &gs->doors[p01->door_idx];
+                                nav_pt = c01;
+                                if (dr->wall_type == D64_WALL_BLASTABLE || dr->wall_type == D64_WALL_DOOR) {
+                                    shoot_door = 1;
+                                    if (d01 < 12 && (dr->state == 1u || dr->wall_type == D64_WALL_BLASTABLE ||
+                                                     (dr->d2_flags & D64_DOOR_FLAG_HIDDEN)))
+                                        hold_for_door = 1;
+                                } else {
+                                    if (d01 < 12)
+                                        hold_for_door = 1;
+                                }
+                            } else if (goal_is_exit && sh->seg == exit_src_seg && next1 == exit_dst_seg) {
+                                /* Push cleanly through the exit doorway plane! */
+                                d64_vec3 n_in = { (d64_fix)p01->plane_n[0] << 2,
+                                                  (d64_fix)p01->plane_n[1] << 2,
+                                                  (d64_fix)p01->plane_n[2] << 2 };
+                                nav_pt = (d64_vec3){
+                                    c01.x - d64_fix_mul(n_in.x, D64_I2F(10)),
+                                    c01.y - d64_fix_mul(n_in.y, D64_I2F(10)),
+                                    c01.z - d64_fix_mul(n_in.z, D64_I2F(10))
+                                };
+                            } else if (d01 > 7) {
+                                nav_pt = c01;
+                            } else if (next2 != 0xffffu) {
+                                const d64_portal_t *p12 = pt_find_portal(lvl, next1, next2);
+                                nav_pt = p12 ? pt_portal_center(p12) : pt_seg_center(lvl, next1);
+                            } else if (has_exact_goal && next1 == goal_seg) {
+                                nav_pt = exact_goal_pos;
+                            } else {
+                                nav_pt = pt_seg_center(lvl, next1);
+                            }
+
+                            /* Pre-shoot a closed/blastable/hidden door on the next hop if in sight! */
+                            if (!shoot_door && next2 != 0xffffu) {
+                                const d64_portal_t *p12 = pt_find_portal(lvl, next1, next2);
+                                if (p12 && p12->door_idx < gs->ndoors && d64_door_blocks(gs, p12->door_idx)) {
+                                    const d64_door_t *dr2 = &gs->doors[p12->door_idx];
+                                    d64_vec3 c12 = pt_portal_center(p12);
+                                    if ((dr2->wall_type == D64_WALL_BLASTABLE || dr2->wall_type == D64_WALL_DOOR) &&
+                                        pt_dist_u(sh->pos, c12) < 26) {
+                                        d64_vec3 to2 = d64_vec3_norm((d64_vec3){
+                                            c12.x - sh->pos.x, c12.y - sh->pos.y, c12.z - sh->pos.z
+                                        });
+                                        if (d64_vec3_dot(to2, sh->orient.f) > 50000)
+                                            shoot_door = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    /* Anti-stuck override: recenter in current segment + strafe/reverse briefly. */
+                    if (unstick_rem > 0u) {
+                        d64_vec3 sc = pt_seg_center(lvl, sh->seg);
+                        d64_fix dx, dy, dz;
+                        pt_steer_to(sh, sc, &pad, &dx, &dy, &dz);
+                        if (unstick_rem > 10u)
+                            pad.buttons |= D64_BTN_B;
+                        else if (dz > 20000)
+                            pad.buttons |= D64_BTN_A;
+                        if ((unstick_dir & 3u) == 0u)      pad.buttons |= D64_BTN_C_LEFT;
+                        else if ((unstick_dir & 3u) == 1u) pad.buttons |= D64_BTN_C_RIGHT;
+                        else if ((unstick_dir & 3u) == 2u) pad.buttons |= D64_BTN_C_UP;
+                        else                               pad.buttons |= D64_BTN_C_DOWN;
+                        pad.buttons |= D64_BTN_Z;
+                        unstick_rem--;
+                    } else {
+                        d64_fix dx, dy, dz;
+                        pt_steer_to(sh, nav_pt, &pad, &dx, &dy, &dz);
+                        if (!hold_for_door && dz > 34000)
+                            pad.buttons |= D64_BTN_A;
+                        if (dz > 34000) {
+                            if (dx > 15000)       pad.buttons |= D64_BTN_C_RIGHT;
+                            else if (dx < -15000) pad.buttons |= D64_BTN_C_LEFT;
+                            if (dy > 15000)       pad.buttons |= D64_BTN_C_UP;
+                            else if (dy < -15000) pad.buttons |= D64_BTN_C_DOWN;
+                        }
+                        if (shoot_door && dz > 46000)
+                            pad.buttons |= D64_BTN_Z;
+                    }
+                }
+            }
+
+            /* Periodic flare showcase while cruising corridors! */
+            if (!shooting_obj && !gs->reactor_destroyed && unstick_rem == 0u &&
+                tick >= next_flare_tick && sh->flare_cd == 0u) {
+                pad.buttons = (uint16_t)((pad.buttons & (uint16_t)~D64_BTN_A) | D64_BTN_L | D64_BTN_B);
+                next_flare_tick = tick + 240u;
+            }
+
+            /* Release Fusion Cannon once charged so it fires instead of overloading! */
+            if (sh->weapon == D64_WP_FUSION && sh->fusion_charge >= 22u)
+                pad.buttons &= (uint16_t)~D64_BTN_Z;
+
+            /* Update anti-stuck monitor (only while actively trying to move). */
+            if (!shooting_obj && unstick_rem == 0u) {
+                if ((tick % 20u) == 0u) {
+                    if (pt_dist_u(sh->pos, anchor_pos) < 3) {
+                        stuck_ticks += 20u;
+                        if (stuck_ticks >= 25u) {
+                            unstick_rem = 18u;
+                            unstick_dir++;
+                            stuck_ticks = 0u;
+                        }
+                    } else {
+                        stuck_ticks = 0u;
+                    }
+                    anchor_pos = sh->pos;
+                }
+            } else {
+                anchor_pos = sh->pos;
+                stuck_ticks = 0u;
+            }
+        }
+
+        d64_game_tick(lvl, &pad, NULL);
+
+        /* Log every 3D SFX emitted on this tick for offline audio mixing. */
+        {
+            uint8_t n = gs->sfx_qcount;
+            uint8_t si;
+            if (n > D64_MAX_SFX_EVENTS)
+                n = (uint8_t)D64_MAX_SFX_EVENTS;
+            for (si = 0u; si < n; ++si) {
+                const d64_sfx_ev_t *ev = &gs->sfx_queue[si];
+                log_printf("PT_SFX %lu %u %u %d\n",
+                           (unsigned long)frame, (unsigned)ev->id,
+                           (unsigned)ev->vol, (int)ev->pan);
+            }
+        }
+
+        d64_render_frame_1p(lvl, gs, NULL);
+        d64_gpu_finish();
+        sys_shot("pt");
+        frame++;
+    }
+
+    return frame;
+}
+
+#endif /* D64_PLAYTHROUGH */
+
 uint32_t d64_unit_test(uint32_t arg)
 {
+#if defined(D64_PLAYTHROUGH) && D64_PLAYTHROUGH
+    if ((arg >> 24) == 3u)
+        return d64_playthrough_gameplay(arg & 0xffffffu);
+#endif
     if (arg == 1u)
         return (uint32_t)verify_sd_wav();
     if (arg == 2u) {
