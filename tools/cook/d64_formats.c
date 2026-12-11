@@ -1057,6 +1057,7 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
         e->changing_wall_texture   = rd_s16_le(buf + o + 90u);
         e->changing_object_texture = rd_s16_le(buf + o + 92u);
         e->flags                   = rd_u32_le(buf + o + 94u);
+        e->crit_clip               = rd_s32_le(buf + o + 98u);
         e->dest_bm_num             = rd_s32_le(buf + o + 102u);
         e->dest_vclip              = rd_s32_le(buf + o + 106u);
         e->dest_eclip              = rd_s32_le(buf + o + 110u);
@@ -1345,6 +1346,7 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
         dst->changing_wall_texture   = rd_s16_le(e + 90u);
         dst->changing_object_texture = rd_s16_le(e + 92u);
         dst->flags                   = rd_u32_le(e + 94u);
+        dst->crit_clip               = rd_s32_le(e + 98u);
         dst->dest_bm_num             = rd_s32_le(e + 102u);
         dst->dest_vclip              = rd_s32_le(e + 106u);
         dst->dest_eclip              = rd_s32_le(e + 110u);
@@ -1884,6 +1886,7 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
     for (uint32_t i = 0; i < D64_PIG_MAX_EFFECTS; ++i) {
         out->effects[i].changing_wall_texture   = -1;
         out->effects[i].changing_object_texture = -1;
+        out->effects[i].crit_clip               = -1;
         out->effects[i].dest_bm_num             = -1;
         out->effects[i].dest_vclip              = -1;
         out->effects[i].dest_eclip              = -1;
@@ -1952,6 +1955,8 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
         char   pending_dest_bm[24] = { 0 };
         int32_t pending_dest_vclip = -1;
         int32_t pending_dest_eclip = -1;
+        int32_t pending_crit_clip = -1;
+        uint32_t pending_ef_flags = 0u;
         double pending_dest_size = 0.0;
         int pending_hidden = 0;
 
@@ -1997,6 +2002,8 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                     pending_dest_bm[0] = '\0';
                     pending_dest_vclip = -1;
                     pending_dest_eclip = -1;
+                    pending_crit_clip = -1;
+                    pending_ef_flags = 0u;
                     pending_dest_size = 0.0;
                     for (int ti = 1; ti < nt; ++ti) {
                         char *eq = strchr(toks[ti], '=');
@@ -2012,6 +2019,8 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                             pending_dest_bm[dl] = '\0';
                         } else if (ascii_eq_ci(toks[ti], "dest_vclip")) pending_dest_vclip = (int32_t)strtol(eq, NULL, 10);
                         else if (ascii_eq_ci(toks[ti], "dest_eclip")) pending_dest_eclip = (int32_t)strtol(eq, NULL, 10);
+                        else if (ascii_eq_ci(toks[ti], "crit_clip")) pending_crit_clip = (int32_t)strtol(eq, NULL, 10);
+                        else if (ascii_eq_ci(toks[ti], "crit_flag") && strtol(eq, NULL, 10) != 0) pending_ef_flags |= 1u;
                         else if (ascii_eq_ci(toks[ti], "dest_size")) pending_dest_size = strtod(eq, NULL);
                     }
                 } else if (ascii_eq_ci(toks[0], "$WCLIP")) {
@@ -2065,6 +2074,8 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                     if (!eff_skip) {
                         ef->play_time  = (int32_t)(pending_time * 65536.0 + 0.5);
                         ef->num_frames = sw_find_abm_frames(pig, toks[0], ef->frames, 30);
+                        ef->crit_clip  = pending_crit_clip;
+                        ef->flags     |= pending_ef_flags;
                     }
                     if (!pending_obj_eclip && texture_count < 800u) {
                         uint32_t cwt = texture_count++;

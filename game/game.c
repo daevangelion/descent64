@@ -3738,7 +3738,7 @@ static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
         return;
     att_seg = (attacker < gs->player_count) ? gs->players[attacker].seg : bot->seg;
     bot->hp = (int16_t)(bot->hp - dmg);
-    bot->flash_ticks = bot->is_boss ? 60u : 18u;
+    bot->flash_ticks = bot->is_boss ? 60u : 24u;
     if (bot->hp > 0) {
         emit_sfx(D64_SFX_HIT, attacker, bot->pos);
         if (bot->ent_type != D64_ENT_REACTOR)
@@ -4212,16 +4212,17 @@ static void tick_fx_and_matcens(const d64_level_view_t *lvl)
 }
 
 static int step_robot_motion_ex(const d64_level_view_t *lvl, d64_robot_t *r,
-                                d64_vec3 des_vel, d64_cross_log_t *cross_out)
+                                const d64_rob_def_t *def, d64_cross_log_t *cross_out)
 {
     d64_fix r_rad = D64_I2F(r->radius >= 3u ? r->radius : 6u);
+    int32_t retain = (def && def->mass <= 1u && def->max_speed[0] >= 35u) ? 250 : 238;
     d64_vec3 rem;
     int iter, bumped = 0;
 
-    /* Smooth inertia toward desired velocity */
-    r->vel.x += (des_vel.x - r->vel.x) >> 2;
-    r->vel.y += (des_vel.y - r->vel.y) >> 2;
-    r->vel.z += (des_vel.z - r->vel.z) >> 2;
+    /* Per-tick exponential linear drag (238/256 standard, 250/256 light low-drag). */
+    r->vel.x = (d64_fix)(((int64_t)r->vel.x * retain) / 256);
+    r->vel.y = (d64_fix)(((int64_t)r->vel.y * retain) / 256);
+    r->vel.z = (d64_fix)(((int64_t)r->vel.z * retain) / 256);
 
     if (r->vel.x == 0 && r->vel.y == 0 && r->vel.z == 0)
         return 0;
@@ -4246,9 +4247,103 @@ static int step_robot_motion_ex(const d64_level_view_t *lvl, d64_robot_t *r,
     return bumped;
 }
 
-static int step_robot_motion(const d64_level_view_t *lvl, d64_robot_t *r, d64_vec3 des_vel)
+static int step_robot_motion(const d64_level_view_t *lvl, d64_robot_t *r,
+                             const d64_rob_def_t *def)
 {
-    return step_robot_motion_ex(lvl, r, des_vel, NULL);
+    return step_robot_motion_ex(lvl, r, def, NULL);
+}
+
+static void robot_move_towards(d64_robot_t *r, d64_vec3 dir, uint8_t diff,
+                               d64_fix max_spd, int double_cap)
+{
+    d64_fix spd, dot, lim;
+    if (max_spd <= 0)
+        return;
+    spd = d64_vec3_len(r->vel);
+    dot = D64_FIX_ONE;
+    if (spd > 64) {
+        d64_vec3 vn = d64_vec3_norm(r->vel);
+        dot = d64_vec3_dot(vn, r->fwd);
+    }
+    if (dot < 49152) { /* < 3/4 in Q16.16: brake & redirect smoothly */
+        const d64_fix imp = 69905; /* (32 / 30) u/s in Q16.16 */
+        r->vel.x = (r->vel.x / 2) + d64_fix_mul(dir.x, imp);
+        r->vel.y = (r->vel.y / 2) + d64_fix_mul(dir.y, imp);
+        r->vel.z = (r->vel.z / 2) + d64_fix_mul(dir.z, imp);
+    } else {
+        d64_fix acc = (d64_fix)(((int64_t)D64_I2F(16) * (int64_t)(diff + 5u)) / (int64_t)D64_TICK_HZ);
+        r->vel.x += d64_fix_mul(dir.x, acc);
+        r->vel.y += d64_fix_mul(dir.y, acc);
+        r->vel.z += d64_fix_mul(dir.z, acc);
+    }
+    lim = double_cap ? (max_spd * 2) : max_spd;
+    if (d64_vec3_len(r->vel) > lim) {
+        r->vel.x = (r->vel.x * 3) / 4;
+        r->vel.y = (r->vel.y * 3) / 4;
+        r->vel.z = (r->vel.z * 3) / 4;
+    }
+}
+
+static void robot_move_around(d64_robot_t *r, uint16_t idx, uint32_t tick,
+                              d64_vec3 dir, const d64_mat3 *rm, int fast_flag,
+                              d64_fix max_spd, int32_t hp_ratio_q8)
+{
+    uint32_t ev_idx;
+    d64_vec3 ev_vec;
+    d64_fix imp = 69905; /* (32 / 30) u/s in Q16.16 */
+    (void)dir;
+    if (max_spd <= 0)
+        return;
+    ev_idx = ((uint32_t)idx ^ ((tick + 3u * (uint32_t)idx) >> 5)) & 3u;
+    if (r->evade_dir < 0)
+        ev_idx ^= 1u;
+    if (ev_idx == 0u)      ev_vec = rm->r;
+    else if (ev_idx == 1u) ev_vec = (d64_vec3){ -rm->r.x, -rm->r.y, -rm->r.z };
+    else if (ev_idx == 2u) ev_vec = rm->u;
+    else                   ev_vec = (d64_vec3){ -rm->u.x, -rm->u.y, -rm->u.z };
+    if (fast_flag > 0) {
+        int32_t scale_q8 = ((int32_t)fast_flag << 8) + hp_ratio_q8;
+        imp = (d64_fix)(((int64_t)imp * scale_q8) >> 8);
+    }
+    r->vel.x += d64_fix_mul(ev_vec.x, imp);
+    r->vel.y += d64_fix_mul(ev_vec.y, imp);
+    r->vel.z += d64_fix_mul(ev_vec.z, imp);
+    if (d64_vec3_len(r->vel) > max_spd) {
+        r->vel.x = (r->vel.x * 3) / 4;
+        r->vel.y = (r->vel.y * 3) / 4;
+        r->vel.z = (r->vel.z * 3) / 4;
+    }
+}
+
+static void robot_move_away(d64_robot_t *r, uint16_t idx, uint32_t tick,
+                            d64_vec3 dir, const d64_mat3 *rm,
+                            uint8_t attack_type, d64_fix max_spd)
+{
+    const d64_fix away_imp = 34952; /* (16 / 30) u/s in Q16.16 */
+    if (max_spd <= 0)
+        return;
+    r->vel.x -= d64_fix_mul(dir.x, away_imp);
+    r->vel.y -= d64_fix_mul(dir.y, away_imp);
+    r->vel.z -= d64_fix_mul(dir.z, away_imp);
+    if (attack_type == 1u) {
+        const d64_fix weave_imp = 69905; /* (32 / 30) u/s in Q16.16 */
+        uint32_t wdir = ((uint32_t)idx ^ ((tick + 3u * (uint32_t)idx) >> 5)) & 3u;
+        d64_vec3 wv;
+        if (r->evade_dir < 0)
+            wdir ^= 1u;
+        if (wdir == 0u)      wv = rm->r;
+        else if (wdir == 1u) wv = (d64_vec3){ -rm->r.x, -rm->r.y, -rm->r.z };
+        else if (wdir == 2u) wv = rm->u;
+        else                 wv = (d64_vec3){ -rm->u.x, -rm->u.y, -rm->u.z };
+        r->vel.x += d64_fix_mul(wv.x, weave_imp);
+        r->vel.y += d64_fix_mul(wv.y, weave_imp);
+        r->vel.z += d64_fix_mul(wv.z, weave_imp);
+    }
+    if (d64_vec3_len(r->vel) > max_spd) {
+        r->vel.x = (r->vel.x * 3) / 4;
+        r->vel.y = (r->vel.y * 3) / 4;
+        r->vel.z = (r->vel.z * 3) / 4;
+    }
 }
 
 static void collide_ships_and_robots(const d64_level_view_t *lvl)
@@ -4358,7 +4453,8 @@ static void collide_ships_and_robots(const d64_level_view_t *lvl)
                         if (r->d2_flags & D64_ROB_D2_EDRAIN)
                             sh->energy = (sh->energy > 12) ? (int16_t)(sh->energy - 12) : 0;
                         r->fire_cd = 24u;
-                        r->flash_ticks = 18u;
+                        r->flash_ticks = 24u;
+                        robot_set_anim(r, D64_AS_RECOIL, 10u);
                     }
                 } else if (v_rel < -D64_I2F(25) && sh->flash_ticks == 0u) {
                     damage_player_impulse(p, SHOT_OWNER_ROBOT, 2, n, 1);
@@ -4496,8 +4592,8 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
             rs->arm_ticks = 30u;
     }
     spawn_fx_ex(muzzle, r->seg, 4u, 3u, D64_SPR_MUZZLE, D64_FX_TRANSLUCENT);
-    if (r->flash_ticks < 18u)
-        r->flash_ticks = 18u;
+    if (r->flash_ticks < 24u)
+        r->flash_ticks = 24u;
     if (r->attack_type == 0u)
         robot_set_anim(r, D64_AS_FIRE, 4u);
     if (is_mine) {
@@ -4868,7 +4964,8 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
         int best_p = -1;
         int32_t range = r->is_boss ? 220 : (r->ent_type == D64_ENT_REACTOR ? 150 : 180);
         int64_t best_d2 = (int64_t)range * (int64_t)range;
-        d64_vec3 des_vel = { 0, 0, 0 };
+        int has_los = 0;
+        int32_t dist_i = 0;
         unsigned p;
 
         if (!r->active) continue;
@@ -4947,19 +5044,18 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                 d64_vec3 pdir = d64_vec3_norm((d64_vec3){
                     wp.x - r->pos.x, wp.y - r->pos.y, wp.z - r->pos.z
                 });
+                d64_fix gspd = D64_I2F(def && def->max_speed[diff] > 0u ? (int32_t)def->max_speed[diff] : 28);
                 d64_mat3 rm;
                 r->fwd = smooth_turn_fwd(r->fwd, pdir);
                 d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
                 r->up = rm.u;
-                des_vel.x = d64_fix_mul(pdir.x, D64_I2F(28));
-                des_vel.y = d64_fix_mul(pdir.y, D64_I2F(28));
-                des_vel.z = d64_fix_mul(pdir.z, D64_I2F(28));
+                robot_move_towards(r, pdir, diff, gspd, 0);
             }
             {
                 d64_cross_log_t gcross;
                 uint8_t ci;
                 gcross.count = 0u;
-                (void)step_robot_motion_ex(lvl, r, des_vel, &gcross);
+                (void)step_robot_motion_ex(lvl, r, def, &gcross);
                 for (ci = 0u; ci < gcross.count; ++ci)
                     fire_flythrough_triggers(lvl, gcross.seg[ci], gcross.side[ci], 0u, r->pos, 0);
             }
@@ -4969,19 +5065,26 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
         /* --- Flash-Blinded Robots: cannot fire & drift erratically --- */
         if (r->blind_ticks > 0u) {
             int32_t wang = (int32_t)((gs->tick * 2400u + (uint32_t)i * 7919u) & 65535u);
+            d64_vec3 wdir = d64_vec3_norm((d64_vec3){
+                d64_cos(wang), d64_sin(wang << 1) >> 1, d64_sin(wang)
+            });
             r->blind_ticks--;
             r->burst_left = 0u;
-            des_vel.x = d64_fix_mul(d64_cos(wang), D64_I2F(14));
-            des_vel.y = d64_fix_mul(d64_sin(wang << 1), D64_I2F(6));
-            des_vel.z = d64_fix_mul(d64_sin(wang), D64_I2F(14));
-            (void)step_robot_motion(lvl, r, des_vel);
+            r->vel.x += d64_fix_mul(wdir.x, 34952);
+            r->vel.y += d64_fix_mul(wdir.y, 34952);
+            r->vel.z += d64_fix_mul(wdir.z, 34952);
+            if (d64_vec3_len(r->vel) > D64_I2F(14)) {
+                r->vel.x = (r->vel.x * 3) / 4;
+                r->vel.y = (r->vel.y * 3) / 4;
+                r->vel.z = (r->vel.z * 3) / 4;
+            }
+            (void)step_robot_motion(lvl, r, def);
             continue;
         }
 
         /* --- Thief-Bot AI: fast rush, steal item on contact, flee 180 ticks --- */
         if (r->d2_flags & D64_ROB_D2_THIEF) {
             d64_fix mspd = D64_I2F(def && def->max_speed[diff] > 0u ? (int32_t)def->max_speed[diff] : 30);
-            d64_fix tspd = (d64_fix)(((int64_t)mspd * 135) / 100);
             if (r->thief_flee_ticks > 0u) {
                 r->thief_flee_ticks--;
                 if (best_p >= 0) {
@@ -4993,13 +5096,11 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                     r->fwd = smooth_turn_fwd(r->fwd, away);
                     d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
                     r->up = rm.u;
-                    des_vel.x = d64_fix_mul(away.x, tspd);
-                    des_vel.y = d64_fix_mul(away.y, tspd);
-                    des_vel.z = d64_fix_mul(away.z, tspd);
+                    robot_move_towards(r, away, diff, mspd, 1);
                 }
             } else if (best_p >= 0) {
                 const d64_ship_t *target = &gs->players[best_p];
-                int32_t dist_i = (int32_t)d64_isqrt64((uint64_t)best_d2);
+                int32_t tdist = (int32_t)d64_isqrt64((uint64_t)best_d2);
                 int32_t steal_r = 5 + (int32_t)(r->radius >= 3u ? r->radius : 6u) + 4;
                 d64_vec3 to = d64_vec3_norm((d64_vec3){
                     target->pos.x - r->pos.x, target->pos.y - r->pos.y, target->pos.z - r->pos.z
@@ -5008,22 +5109,20 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                 r->fwd = smooth_turn_fwd(r->fwd, to);
                 d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
                 r->up = rm.u;
-                des_vel.x = d64_fix_mul(to.x, tspd);
-                des_vel.y = d64_fix_mul(to.y, tspd);
-                des_vel.z = d64_fix_mul(to.z, tspd);
-                if (dist_i < steal_r)
+                robot_move_towards(r, to, diff, mspd, 1);
+                if (tdist < steal_r)
                     thief_steal_from_player(r, (unsigned)best_p);
             }
-            (void)step_robot_motion(lvl, r, des_vel);
+            (void)step_robot_motion(lvl, r, def);
             continue;
         }
 
         /* --- Kamikaze Robot AI: direct charge & self-destruct detonation on contact --- */
         if ((r->d2_flags & D64_ROB_D2_KAMIKAZE) && best_p >= 0) {
             const d64_ship_t *target = &gs->players[best_p];
-            int32_t dist_i = (int32_t)d64_isqrt64((uint64_t)best_d2);
+            int32_t kdist = (int32_t)d64_isqrt64((uint64_t)best_d2);
             int32_t det_r = 5 + (int32_t)(r->radius >= 3u ? r->radius : 6u) + 4;
-            if (dist_i < det_r) {
+            if (kdist < det_r) {
                 d64_vec3 dpos = r->pos;
                 uint16_t dseg = r->seg;
                 int32_t krad = (r->badass > 0u) ? ((int32_t)r->badass * 2 + 10) : 25;
@@ -5046,10 +5145,8 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                 r->fwd = smooth_turn_fwd(r->fwd, to);
                 d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
                 r->up = rm.u;
-                des_vel.x = d64_fix_mul(to.x, mspd);
-                des_vel.y = d64_fix_mul(to.y, mspd);
-                des_vel.z = d64_fix_mul(to.z, mspd);
-                (void)step_robot_motion(lvl, r, des_vel);
+                robot_move_towards(r, to, diff, mspd, 1);
+                (void)step_robot_motion(lvl, r, def);
                 continue;
             }
         }
@@ -5079,9 +5176,7 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
 
         /* --- Visual Sight (FOV cone + Portal-Walked LOS, staggered 1/4 when awareness == 0) --- */
         {
-            int has_los = 0;
             d64_vec3 dir = { 0, 0, D64_FIX_ONE };
-            int32_t dist_i = 0;
 
             if (best_p >= 0) {
                 const d64_ship_t *target = &gs->players[best_p];
@@ -5131,31 +5226,55 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                 r->ai_state = D64_AI_STILL;
             } else if (has_los && best_p >= 0) {
                 const d64_ship_t *target = &gs->players[best_p];
-                d64_fix mspd = D64_I2F(def && def->max_speed[diff] > 0u
-                                           ? (int32_t)def->max_speed[diff]
-                                           : (r->attack_type == 1u ? 36 : (r->is_boss ? 18 : 22)));
+                d64_fix mspd;
+                uint8_t ev_lvl = def ? def->evade[diff] : 1u;
+                int shot_near = (!r->is_boss) && incoming_player_shot_near(r->pos);
+                int16_t fov_q14 = def ? def->fov_q14[diff] : 0;
+                int facing_player = ((d64_vec3_dot(r->fwd, dir) >> 2) >= (int32_t)fov_q14);
+                int32_t hp_ratio_q8 = (r->max_hp > 0 && r->hp > 0)
+                                          ? (int32_t)(((int32_t)r->hp * 256) / (int32_t)r->max_hp)
+                                          : 0;
+                int did_evade = 0;
                 d64_mat3 rm;
+
+                if (hp_ratio_q8 > 256)
+                    hp_ratio_q8 = 256;
+                if (r->is_boss) {
+                    mspd = def ? D64_I2F((int32_t)def->max_speed[diff]) : D64_I2F(18);
+                    if (mspd > D64_I2F(18))
+                        mspd = D64_I2F(18);
+                } else {
+                    mspd = D64_I2F(def && def->max_speed[diff] > 0u
+                                       ? (int32_t)def->max_speed[diff]
+                                       : (r->attack_type == 1u ? 36 : 22));
+                }
+
                 r->fwd = smooth_turn_fwd(r->fwd, dir);
                 d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
                 r->up = rm.u;
 
                 if (r->evade_dir == 0)
                     r->evade_dir = (i & 1u) ? 1 : -1;
-                if (r->evade_timer > 0u) {
+                if (r->evade_timer > 0u)
                     r->evade_timer--;
-                } else {
-                    r->evade_dir   = (int8_t)-r->evade_dir;
-                    r->evade_timer = (uint8_t)(40u + ((i * 7u + gs->tick) & 15u));
+
+                if (!r->still_guard && !r->is_boss && shot_near && ev_lvl > 0u && facing_player) {
+                    robot_move_around(r, i, gs->tick, dir, &rm, (int)ev_lvl, mspd, hp_ratio_q8);
+                    did_evade = 1;
                 }
 
                 if (r->attack_type == 1u) {
                     /* Melee Rush (Medium / Cloaked Lifters). */
                     r->ai_state = D64_AI_MELEE;
-                    if (dist_i > 8) {
-                        d64_fix wv = (mspd >> 2) * (int32_t)r->evade_dir;
-                        des_vel.x = d64_fix_mul(dir.x, mspd) + d64_fix_mul(rm.r.x, wv);
-                        des_vel.y = d64_fix_mul(dir.y, mspd) + d64_fix_mul(rm.r.y, wv);
-                        des_vel.z = d64_fix_mul(dir.z, mspd) + d64_fix_mul(rm.r.z, wv);
+                    if (!r->still_guard) {
+                        if (r->fire_cd > 0u && dist_i < 30) {
+                            if ((((uint32_t)i + (gs->tick >> 3)) & 3u) == 0u)
+                                robot_move_around(r, i, gs->tick, dir, &rm, -1, mspd, hp_ratio_q8);
+                            else
+                                robot_move_away(r, i, gs->tick, dir, &rm, 1u, mspd);
+                        } else {
+                            robot_move_towards(r, dir, diff, mspd, 1);
+                        }
                     }
                     if (r->fire_cd > 0u) {
                         r->fire_cd--;
@@ -5168,36 +5287,26 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                             gs->players[best_p].energy = (gs->players[best_p].energy > 12)
                                 ? (int16_t)(gs->players[best_p].energy - 12) : 0;
                         r->fire_cd = 24u;
-                        r->flash_ticks = 18u;
+                        r->flash_ticks = 24u;
+                        robot_set_anim(r, D64_AS_RECOIL, 10u);
                     }
                 } else {
-                    /* Ranged Combat & Evasion/Strafing + Rapidfire Bursts. */
+                    /* Ranged Combat & Authentic Movement Bands + Rapidfire Bursts. */
                     int32_t cdist = (def && def->circle_dist[diff] > 0u) ? (int32_t)def->circle_dist[diff] : 22;
-                    uint8_t ev_lvl = def ? def->evade[diff] : 1u;
-                    int shot_near = (!r->is_boss) && incoming_player_shot_near(r->pos);
-                    d64_fix radial = 0;
-
-                    r->ai_state = shot_near ? D64_AI_EVADE : D64_AI_COMBAT;
-                    if (!r->is_boss) {
-                        if (dist_i > cdist + 8)
-                            radial = mspd;
-                        else if (dist_i < cdist - 6)
-                            radial = -(mspd >> 1);
-                    } else if (dist_i > 45) {
-                        radial = mspd >> 1;
-                    }
-                    des_vel.x = d64_fix_mul(dir.x, radial);
-                    des_vel.y = d64_fix_mul(dir.y, radial);
-                    des_vel.z = d64_fix_mul(dir.z, radial);
-
-                    if (ev_lvl > 0u || shot_near) {
-                        int32_t mult = (int32_t)(shot_near ? (ev_lvl + 2u) : ev_lvl);
-                        d64_fix lat = (d64_fix)(((int64_t)mspd * mult) >> 2);
-                        if (lat > mspd) lat = mspd;
-                        lat *= (int32_t)r->evade_dir;
-                        des_vel.x += d64_fix_mul(rm.r.x, lat);
-                        des_vel.y += d64_fix_mul(rm.r.y, lat);
-                        des_vel.z += d64_fix_mul(rm.r.z, lat);
+                    r->ai_state = did_evade ? D64_AI_EVADE : D64_AI_COMBAT;
+                    if (!r->still_guard && !did_evade) {
+                        if (r->is_boss) {
+                            if (dist_i > 45)
+                                robot_move_towards(r, dir, diff, mspd, 0);
+                            else
+                                robot_move_around(r, i, gs->tick, dir, &rm, -1, mspd, hp_ratio_q8);
+                        } else if (dist_i < cdist) {
+                            robot_move_away(r, i, gs->tick, dir, &rm, 0u, mspd);
+                        } else if (dist_i < cdist * 2) {
+                            robot_move_around(r, i, gs->tick, dir, &rm, -1, mspd, hp_ratio_q8);
+                        } else {
+                            robot_move_towards(r, dir, diff, mspd, 0);
+                        }
                     }
 
                     /* Rapidfire burst firing with real DWPN weapons & alternating gun_pts. */
@@ -5269,26 +5378,27 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                         d64_vec3 pdir = d64_vec3_norm((d64_vec3){
                             wp.x - r->pos.x, wp.y - r->pos.y, wp.z - r->pos.z
                         });
-                        d64_fix mspd = D64_I2F(def && def->max_speed[diff] > 0u
-                                                   ? (int32_t)def->max_speed[diff]
-                                                   : (r->attack_type == 1u ? 32 : 20));
-                        d64_fix pspd = (mspd * 3) >> 2;
+                        d64_fix mspd;
+                        if (r->is_boss) {
+                            mspd = def ? D64_I2F((int32_t)def->max_speed[diff]) : D64_I2F(18);
+                            if (mspd > D64_I2F(18))
+                                mspd = D64_I2F(18);
+                        } else {
+                            mspd = D64_I2F(def && def->max_speed[diff] > 0u
+                                               ? (int32_t)def->max_speed[diff]
+                                               : (r->attack_type == 1u ? 32 : 20));
+                        }
                         if (!r->still_guard) {
                             d64_mat3 rm;
                             r->fwd = smooth_turn_fwd(r->fwd, pdir);
                             d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
                             r->up = rm.u;
+                            robot_move_towards(r, pdir, diff, mspd, 0);
                         }
-                        des_vel.x = d64_fix_mul(pdir.x, pspd);
-                        des_vel.y = d64_fix_mul(pdir.y, pspd);
-                        des_vel.z = d64_fix_mul(pdir.z, pspd);
                     }
                 }
             }
         }
-
-        if (r->still_guard)
-            des_vel = (d64_vec3){ 0, 0, 0 };
 
         /* Advance articulated submodel joint pose state machine. */
         {
@@ -5304,12 +5414,10 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
             } else if (r->ai_state == D64_AI_STILL) {
                 robot_set_anim(r, D64_AS_REST, 0u);
             } else if (r->attack_type == 1u) {
-                if (best_p >= 0 && best_d2 <= 96 * 96) {
-                    if (r->anim_t == 255u)
-                        robot_set_anim(r, (r->anim_state == D64_AS_FIRE) ? D64_AS_RECOIL : D64_AS_FIRE, 2u);
-                } else {
+                if (has_los && dist_i <= 26 && r->fire_cd == 0u)
+                    robot_set_anim(r, D64_AS_FIRE, 0u);
+                else
                     robot_set_anim(r, D64_AS_ALERT, 0u);
-                }
             } else if (r->anim_state == D64_AS_FIRE) {
                 robot_set_anim(r, D64_AS_RECOIL, 6u);
             } else if (r->anim_state != D64_AS_ALERT) {
@@ -5317,7 +5425,7 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
             }
         }
 
-        if (step_robot_motion(lvl, r, des_vel)) {
+        if (step_robot_motion(lvl, r, def)) {
             r->evade_dir   = (int8_t)-r->evade_dir;
             r->evade_timer = 30u;
         }

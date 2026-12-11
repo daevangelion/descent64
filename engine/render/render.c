@@ -103,7 +103,8 @@ static void mat3_from_pbh(d64_mat3 *m, int16_t p, int16_t b, int16_t h)
 static void draw_mesh_posed_ex(const d64_mesh_bank_t *mb, unsigned mesh_id,
                                int submodel_filter, const d64_gpu_xform_t *xf,
                                const int16_t angles[10][3],
-                               uint16_t tint5551, uint8_t extra_flags)
+                               uint16_t tint5551, uint8_t extra_flags,
+                               int force_flat)
 {
     if (!mb || !mb->loaded || !xf || mesh_id >= mb->hdr->count)
         return;
@@ -184,7 +185,7 @@ static void draw_mesh_posed_ex(const d64_mesh_bank_t *mb, unsigned mesh_id,
         uint8_t  sm     = mb->part_meta[pi].submodel;
         uint32_t run    = 1u;
         while (pi + run < end) {
-            if (mb->part_meta[pi + run].tex_id != tex_id)
+            if (!force_flat && mb->part_meta[pi + run].tex_id != tex_id)
                 break;
             if (articulated && mb->part_meta[pi + run].submodel != sm)
                 break;
@@ -206,7 +207,7 @@ static void draw_mesh_posed_ex(const d64_mesh_bank_t *mb, unsigned mesh_id,
         }
 
         d64_gpu_material_t mat;
-        if (tex_id == 0xffffu) {
+        if (force_flat || tex_id == 0xffffu) {
             memset(&mat, 0, sizeof(mat));
             mat.format = D64_GPU_FLAT;
             mat.flags  = (uint8_t)(D64_GPU_TWO_SIDED | extra_flags);
@@ -225,7 +226,7 @@ void d64_render_draw_mesh_submodel(const d64_mesh_bank_t *mb, unsigned mesh_id,
                                    int submodel_filter, const d64_gpu_xform_t *xf,
                                    uint16_t tint5551)
 {
-    draw_mesh_posed_ex(mb, mesh_id, submodel_filter, xf, NULL, tint5551, 0u);
+    draw_mesh_posed_ex(mb, mesh_id, submodel_filter, xf, NULL, tint5551, 0u, 0);
 }
 
 static void draw_entity_mesh_flags(const d64_mesh_bank_t *mb, unsigned mesh_id,
@@ -240,13 +241,14 @@ static void draw_entity_mesh_flags(const d64_mesh_bank_t *mb, unsigned mesh_id,
     xf.rot   = obj_rot ? mat3_mul_cam(&cam->orient, obj_rot) : cam->orient;
     xf.pos   = world_to_cam_pos(cam, world_pos);
     xf.shift = (int32_t)e->shift;
-    draw_mesh_posed_ex(mb, mesh_id, submodel_filter, &xf, NULL, tint5551, extra_flags);
+    draw_mesh_posed_ex(mb, mesh_id, submodel_filter, &xf, NULL, tint5551, extra_flags, 0);
 }
 
-static void draw_entity_mesh_posed(const d64_mesh_bank_t *mb, unsigned mesh_id,
-                                   const d64_ship_t *cam, d64_vec3 world_pos,
-                                   const d64_mat3 *obj_rot, const int16_t angles[10][3],
-                                   uint16_t tint5551)
+static void draw_entity_mesh_posed_ex(const d64_mesh_bank_t *mb, unsigned mesh_id,
+                                      const d64_ship_t *cam, d64_vec3 world_pos,
+                                      const d64_mat3 *obj_rot, const int16_t angles[10][3],
+                                      uint16_t tint5551, uint8_t extra_flags,
+                                      int force_flat)
 {
     if (!mb || !mb->loaded || mesh_id >= mb->hdr->count)
         return;
@@ -255,7 +257,7 @@ static void draw_entity_mesh_posed(const d64_mesh_bank_t *mb, unsigned mesh_id,
     xf.rot   = obj_rot ? mat3_mul_cam(&cam->orient, obj_rot) : cam->orient;
     xf.pos   = world_to_cam_pos(cam, world_pos);
     xf.shift = (int32_t)e->shift;
-    draw_mesh_posed_ex(mb, mesh_id, -1, &xf, angles, tint5551, 0u);
+    draw_mesh_posed_ex(mb, mesh_id, -1, &xf, angles, tint5551, extra_flags, force_flat);
 }
 
 static void draw_entity_mesh_submodel(const d64_mesh_bank_t *mb, unsigned mesh_id,
@@ -1029,9 +1031,6 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
             const d64_robot_t *r = &gs->robots[i];
             if (!r->active || r->seg >= lvl->hdr->nsegs || !s_seg_vis_flags[r->seg])
                 continue;
-            /* Cloaked robots only shimmer briefly every 16 ticks or when recently fired/hit. */
-            if (r->cloak_type != 0u && r->flash_ticks == 0u && (gs->tick & 15u) != 0u)
-                continue;
             d64_mat3 rm;
             if (r->ent_type == D64_ENT_REACTOR) {
                 unsigned mid = D64_MESH_REACTOR;
@@ -1044,7 +1043,10 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                 d64_mat3_rotate_local(&rm, 0, (int32_t)(gs->tick * 320u), 0);
                 draw_entity_mesh(mb, mid, cam, r->pos, &rm, 0xffffu);
             } else {
+                d64_vec3 rpos = interp_vel_pos(r->pos, r->vel);
                 unsigned mid = 0u;
+                uint8_t rob_extra_flags = 0u;
+                int rob_force_flat = 0;
                 if (rb && rb->loaded && rb->hdr && r->type < rb->hdr->count)
                     mid = (unsigned)rb->defs[r->type].mesh_id;
                 else if (r->type < D64_ROB_COUNT)
@@ -1055,7 +1057,7 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                 if (r->d2_flags & D64_ROB_D2_COMPANION)
                     rtint = ((gs->tick >> 2) & 1u) ? 0x07ffu : 0xffe1u;
                 else if (nlights > 0u) {
-                    int rx = (int)D64_F2I(r->pos.x), ry = (int)D64_F2I(r->pos.y), rz = (int)D64_F2I(r->pos.z);
+                    int rx = (int)D64_F2I(rpos.x), ry = (int)D64_F2I(rpos.y), rz = (int)D64_F2I(rpos.z);
                     int best_w = 0, br = 255, bg = 255, bb = 255;
                     for (unsigned li = 0u; li < nlights; ++li) {
                         int rad = (int)lights[li].radius;
@@ -1076,6 +1078,27 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                         uint16_t b5 = (uint16_t)(clamp_u8(bb, 0) >> 3);
                         rtint = (uint16_t)((r5 << 11) | (g5 << 6) | (b5 << 1) | 1u);
                     }
+                }
+                if (r->cloak_type != 0u) {
+                    uint8_t alpha;
+                    rob_extra_flags = D64_GPU_TRANSLUCENT;
+                    if (r->flash_ticks == 0u) {
+                        uint32_t ph = (gs->tick + (uint32_t)i * 7u) % 48u;
+                        uint32_t tri = (ph < 24u) ? ph : (48u - ph);
+                        alpha = (uint8_t)(52u + (tri * 40u) / 24u);
+                        rob_force_flat = 1;
+                        rtint = 0x294bu;
+                    } else if (r->flash_ticks > 8u) {
+                        uint32_t ft = (r->flash_ticks > 24u) ? 24u : (uint32_t)r->flash_ticks;
+                        alpha = (uint8_t)(96u + ((ft - 9u) * 136u) / 15u);
+                        rob_force_flat = 0;
+                    } else {
+                        uint32_t ft = (uint32_t)r->flash_ticks;
+                        alpha = (uint8_t)(72u + ((ft - 1u) * 40u) / 7u);
+                        rob_force_flat = 1;
+                        rtint = 0x294bu;
+                    }
+                    d64_gpu_set_xlu_alpha(alpha);
                 }
                 d64_mat3_from_fwd_up(&rm, r->fwd, r->up);
                 if (mb && mb->loaded && mid < mb->hdr->count && mb->entries[mid].rig_idx != 0xffu &&
@@ -1122,13 +1145,17 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                             }
                         }
                     }
-                    draw_entity_mesh_posed(mb, mid, cam, r->pos, &rm, ang, rtint);
+                    draw_entity_mesh_posed_ex(mb, mid, cam, rpos, &rm, ang, rtint,
+                                              rob_extra_flags, rob_force_flat);
                 } else {
-                    draw_entity_mesh(mb, mid, cam, r->pos, &rm, rtint);
+                    draw_entity_mesh_posed_ex(mb, mid, cam, rpos, &rm, NULL, rtint,
+                                              rob_extra_flags, rob_force_flat);
                 }
+                if (r->cloak_type != 0u)
+                    d64_gpu_set_xlu_alpha(148u);
                 if (r->d2_flags & D64_ROB_D2_COMPANION) {
                     draw_sprite_billboard_ex(sb, D64_SPR_MUZZLE, (unsigned)(gs->tick % 3u),
-                                             cam, r->pos, 3, 42000, D64_GPU_TRANSLUCENT);
+                                             cam, rpos, 3, 42000, D64_GPU_TRANSLUCENT);
                 }
             }
         }

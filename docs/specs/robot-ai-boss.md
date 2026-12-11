@@ -139,3 +139,73 @@ Descent 1 mines twist freely in 6-DOF space (for example, `51` of `64` robots in
     - `world_pos[sm] = world_pos[par] + world_mat[par] * offset[sm]`
     - `world_mat[sm] = world_mat[par] * local_rot(p, b, h)`
   - Submit each submodel's parts using `(world_pos[sm], world_mat[sm])`. Static meshes (`rig_idx == 0xFF`) continue using the single-transform fast path.
+
+## Authentic Robot Velocities, Drag & Movement Bands
+
+Robots must follow authentic linear acceleration, drag, distance bands, and speed clamping rather than snapping directly to `max_speed` or summing radial and lateral speeds above `max_speed`:
+
+1. **Per-Tick Linear Drag (`30 Hz` simulation)**:
+   - Each tick, apply exponential drag to `r->vel` before integrating position (`step_robot_motion_ex`):
+     - Standard robots (`drag ≈ 0.033` at `64 Hz` substeps): retain `238 / 256` (`≈ 0.930`) of velocity per `30 Hz` tick.
+     - Light/tiny low-drag robots (`mass == 1` and `max_speed[0] >= 35`, `drag ≈ 0.010`): retain `250 / 256` (`≈ 0.977`) per `30 Hz` tick.
+   - `still_guard` robots do not apply self-thrust, while still decaying any knockback velocity cleanly via drag.
+2. **Authentic Acceleration Primitives (per `30 Hz` tick, `dt = 1/30 s`)**:
+   - **`robot_move_towards(r, dir, diff, max_spd)`**:
+     - Compute `dot = dot(norm(r->vel), r->fwd)` (when `|r->vel| > 0`; `1.0` when stopped).
+     - If `dot < 3/4` (`49152` in Q16.16): brake and redirect smoothly via `vel = (vel >> 1) + dir * (32 / 30)` units/s (`69905` Q16.16 per tick).
+     - Else: accelerate forward via `vel += dir * ((64 * (diff + 5)) / (4 * 30))` units/s (`+2.67 u/s` per tick on Trainee up to `+4.80 u/s` per tick on Insane).
+     - Cap speed: `lim = max_spd`, doubled (`lim = max_spd * 2`) ONLY for charging melee (`attack_type == 1`), Thief, or Kamikaze bots. If `|vel| > lim`, damp `vel = (vel * 3) / 4`.
+   - **`robot_move_around(r, dir, rm, fast_flag, max_spd, hp_ratio_q8)`**:
+     - Choose 4-way perpendicular evasion vector cycling smoothly every ~32 ticks (`((idx ^ ((tick + 3*idx) >> 5)) & 3)`: `+right`, `-right`, `+up`, `-up`).
+     - Base impulse is `32 / 30` units/s per tick (`~1.07 u/s`, yielding a gentle `~15 u/s` steady-state circling speed under `238/256` drag).
+     - **Normal circling (`fast_flag < 0`, no incoming shot)**: apply ONLY the base `32 / 30` impulse — NEVER multiply by `evade_speed` when no player shot is approaching!
+     - **Active laser evasion (`fast_flag > 0`, incoming player shot near AND facing player `dot > fov`)**: scale impulse by `fast_flag + (hp_ratio_q8 / 256.0)` so healthy evasive bots dodge briskly while wounded bots evade less effectively.
+     - Add impulse to `r->vel`; if `|vel| > max_spd`, damp `vel = (vel * 3) / 4`.
+   - **`robot_move_away(r, dir, rm, attack_type, max_spd)`**:
+     - Gently accelerate away via `vel -= dir * (16 / 30)` units/s per tick (`~0.53 u/s`, yielding `~8 u/s` steady-state retreat).
+     - If `attack_type == 1`, add a `±(32 / 30)` perpendicular weave along `rm.r` or `rm.u`.
+     - If `|vel| > max_spd`, damp `vel = (vel * 3) / 4`.
+3. **Combat Distance Bands & Melee Attack/Retreat**:
+   - **Active Evasion**: If `!r->is_boss && shot_near && ev_lvl > 0`, call `robot_move_around` with `fast_flag = ev_lvl` (ranged bots return immediately from movement for that tick; melee/Thief bots may keep charging).
+   - **Melee (`attack_type == 1`)**:
+     - If `r->fire_cd > 0` and `dist < 30`: retreat after striking (`1/4` `robot_move_around(..., -1)`, `3/4` `robot_move_away(..., 1)`).
+     - Otherwise: charge toward player via `robot_move_towards` (with `2 * max_spd` cap).
+   - **Ranged (`attack_type == 0`, non-boss)**:
+     - `dist < circle_dist`: `robot_move_away(..., 0)`.
+     - `dist < circle_dist * 2`: `robot_move_around(..., -1)` (gentle circling, NEVER adding radial velocity on top!).
+     - `dist >= circle_dist * 2`: `robot_move_towards` (capped at `max_spd`).
+   - **Bosses**: Gentle approach via `robot_move_towards` when `dist > 45`, else gentle `robot_move_around(..., -1)` (respecting `max_spd == 0` for immobile Boss 1, or low drift `<= 18`).
+   - **Pursuit (`D64_AI_PURSUE`)**: Accelerate smoothly toward BFS segment waypoint via `robot_move_towards` capped at `max_spd`.
+
+## Event-Driven Robot & Wall Animations (No Spurious Looping)
+
+1. **Melee Robot Joint Animation (`game/game.c`)**:
+   - Unaware (`ai_state == D64_AI_STILL`): pose stays at `D64_AS_REST`.
+   - Aware / pursuing / retreating (`!has_los || dist > 26 || r->fire_cd > 0`): pose returns to and holds `D64_AS_ALERT` (arms raised ready, NOT flapping continuously).
+   - Active close-range lunge (`attack_type == 1 && has_los && dist <= 26 && r->fire_cd == 0`): transition to `D64_AS_FIRE` (raising claws to strike). On melee claw impact, transition to `D64_AS_RECOIL` with `anim_hold = 10` ticks before returning to `D64_AS_ALERT` during retreat.
+   - Ranged robots (`attack_type == 0`): hold `D64_AS_REST` when unaware, `D64_AS_ALERT` when aware, transition to `D64_AS_FIRE -> D64_AS_RECOIL -> D64_AS_ALERT` only when firing, and `D64_AS_FLINCH -> D64_AS_ALERT` only when damaged.
+2. **Wall `ECLIP` Animation Filtering (`tools/cook/cook_pack.c`)**:
+   - `find_eclip_for_tmap()` must ONLY match continuously looping ambient effects:
+     - Skip any effect with `ef->play_time <= 0`, `ef->num_frames <= 1`, or `(ef->flags & 7u) != 0u` (`EF_CRITICAL | EF_ONE_SHOT | EF_STOPPED`).
+     - Skip any effect index `e` that is referenced as another effect's `dest_eclip` (one-shot monitor-destruction spark clips) or `crit_clip` (reactor-critical warning clips), so broken-monitor and post-reactor alert textures never animate continuously on normal walls.
+
+## Translucent Blended Cloaked Robots
+
+Cloaked robots (`r->cloak_type != 0`, including D1 L4 Cloaked Lifter, Cloaked Hulk, Cloaked Driller, D2 cloaked bots, and cloaked Bosses) must NEVER blink opaque/invisible on a 1-of-16 tick cadence. Instead, render them continuously with smooth N64 RDP hardware translucency:
+
+1. **GPU Variable Translucency Alpha (`include/d64/gpu.h`, `plat/n64/gpu/gpu.c`, `plat/host/gpu.c`)**:
+   - Add `void d64_gpu_set_xlu_alpha(uint8_t alpha);` controlling the constant alpha (`rdpq_set_fog_color(RGBA32(0, 0, 0, alpha))`) used by `D64_GPU_TRANSLUCENT` (`RDPQ_BLENDER_MULTIPLY_CONST` + `ZMODE_XLU`).
+   - Default value at `d64_gpu_init()` and every `frame_begin_common()` is `148u` (preserving existing lasers, explosions, and forcefields).
+   - When `d64_gpu_set_xlu_alpha()` changes the alpha mid-frame while `D64_GPU_TRANSLUCENT` is active, immediately emit the updated `rdpq_set_fog_color` without resetting unrelated RDP state.
+2. **Cloaked Robot Blending (`engine/render/render.c`, `game/game.c`)**:
+   - Remove the `(gs->tick & 15u) != 0u` visibility skip — cloaked robots are rendered every frame.
+   - Extend posed mesh rendering (`draw_mesh_posed_ex`) with a `force_flat` parameter (or internal flag) and `extra_flags` (`D64_GPU_TRANSLUCENT`) so articulated cloaked robots can be rendered as translucent flat-shaded silhouettes or translucent textured models.
+   - **Fully Cloaked (`r->flash_ticks == 0u`)**:
+     - Smooth triangle-wave shimmer alpha pulsing gently between `52` and `92` (`~20%–36%` opacity, ~`48`-tick full cycle, phase-offset per robot index `i * 7`).
+     - Rendered with `D64_GPU_TRANSLUCENT` + `force_flat = 1` + dark charcoal/shadow flat tint `0x294bu` (matching Descent's dark translucent shadow-cloak silhouette rather than flashing bright green).
+   - **Decloaking / Recloaking on Fire or Hit (`r->flash_ticks > 0u`, set to `24` ticks on weapon fire, melee hit, or taking damage)**:
+     - For `r->flash_ticks > 8u`: render **textured** with `D64_GPU_TRANSLUCENT`, smoothly ramping alpha from `232` (at `flash_ticks >= 24`) down to `96` (at `flash_ticks == 9`) as it fades back into cloak.
+     - For `1 <= r->flash_ticks <= 8u`: render dark shadow silhouette (`force_flat = 1`, `D64_GPU_TRANSLUCENT`) ramping alpha smoothly from `112` down into the resting shimmer band (`52..92`).
+   - Immediately restore `d64_gpu_set_xlu_alpha(148u)` after drawing each cloaked robot.
+   - Interpolate moving robot positions at 60 FPS via `interp_vel_pos(r->pos, r->vel)` (identity at `s_interp_q8 == 0`, preserving deterministic 30 Hz host/selftest hashes).
+

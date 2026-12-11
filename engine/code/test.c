@@ -1129,20 +1129,37 @@ static int verify_flare_and_joints(const d64_level_view_t *lvl)
         d64_render_frame_1p(lvl, mut, &st_f);
         mut->shots[0].active = 0u;
 
-        /* Exercise robot articulated joint animation transitions (melee swing + damage flinch). */
+        /* Exercise robot articulated joint animation transitions (far alert hold,
+         * close-range melee lunge, damage flinch, and translucent cloaked rendering). */
         if (mut->nrobots > 0u) {
             d64_robot_t *r = &mut->robots[0];
-            int saw_swing = 0, saw_flinch = 0;
+            int far_alert_ok = 1, saw_swing = 0, saw_flinch = 0;
             if (r->anim_state != D64_AS_REST || r->anim_t != 255u)
                 anim_ok = 0;
             r->ent_type    = D64_ENT_ROBOT;
             r->active      = 1u;
             r->hp          = 100;
+            r->max_hp      = 100;
             r->attack_type = 1u;
             r->still_guard = 0u;
             r->awareness   = 2u;
             r->aware_decay = 300u;
+            r->fire_cd     = 0u;
+            r->vel         = (d64_vec3){ 0, 0, 0 };
             r->seg         = p0->seg;
+            /* Far melee (> 40 u): must hold AS_ALERT and NOT loop AS_FIRE <-> AS_RECOIL. */
+            r->pos.x       = p0->pos.x + d64_fix_mul(p0->orient.f.x, D64_I2F(48));
+            r->pos.y       = p0->pos.y + d64_fix_mul(p0->orient.f.y, D64_I2F(48));
+            r->pos.z       = p0->pos.z + d64_fix_mul(p0->orient.f.z, D64_I2F(48));
+            for (unsigned t = 0u; t < 4u; ++t) {
+                d64_game_tick(lvl, NULL, NULL);
+                if (r->anim_state != D64_AS_ALERT)
+                    far_alert_ok = 0;
+            }
+            /* Close-range melee (<= 24 u, LOS, fire_cd == 0): must enter AS_FIRE / AS_RECOIL. */
+            r->vel         = (d64_vec3){ 0, 0, 0 };
+            r->seg         = p0->seg;
+            r->fire_cd     = 0u;
             r->pos.x       = p0->pos.x + d64_fix_mul(p0->orient.f.x, D64_I2F(22));
             r->pos.y       = p0->pos.y + d64_fix_mul(p0->orient.f.y, D64_I2F(22));
             r->pos.z       = p0->pos.z + d64_fix_mul(p0->orient.f.z, D64_I2F(22));
@@ -1152,6 +1169,15 @@ static int verify_flare_and_joints(const d64_level_view_t *lvl)
                     saw_swing = 1;
             }
             d64_render_frame_1p(lvl, mut, &st_f);
+            /* Exercise smooth translucent cloaked robot render paths (shimmer + recloak fade). */
+            r->cloak_type = 1u;
+            r->flash_ticks = 0u;
+            d64_render_frame_1p(lvl, mut, &st_f);
+            r->flash_ticks = 16u;
+            d64_render_frame_1p(lvl, mut, &st_f);
+            r->flash_ticks = 4u;
+            d64_render_frame_1p(lvl, mut, &st_f);
+            r->cloak_type = 0u;
             /* Hit robot with a player laser right on its nose to trigger AS_FLINCH. */
             memset(&mut->shots[1], 0, sizeof(mut->shots[1]));
             mut->shots[1].active = 1u;
@@ -1166,7 +1192,7 @@ static int verify_flare_and_joints(const d64_level_view_t *lvl)
             if (r->anim_state == D64_AS_FLINCH)
                 saw_flinch = 1;
             d64_render_frame_1p(lvl, mut, &st_f);
-            if (!saw_swing || !saw_flinch)
+            if (!far_alert_ok || !saw_swing || !saw_flinch)
                 anim_ok = 0;
         }
     }

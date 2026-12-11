@@ -798,9 +798,24 @@ static int find_eclip_for_tmap(const d64_pig_tables_t *tbl, uint16_t tmap)
 {
     if (!tbl) return -1;
     for (uint32_t e = 0u; e < tbl->neffects; ++e) {
-        if (tbl->effects[e].changing_wall_texture == (int16_t)tmap &&
-            tbl->effects[e].num_frames > 1)
-            return (int)e;
+        const d64_pig_effect_t *ef = &tbl->effects[e];
+        int is_event_target = 0;
+        if (ef->changing_wall_texture != (int16_t)tmap)
+            continue;
+        if (ef->play_time <= 0 || ef->num_frames <= 1 || (ef->flags & 7u) != 0u)
+            continue;
+        for (uint32_t s = 0u; s < tbl->neffects; ++s) {
+            const d64_pig_effect_t *src = &tbl->effects[s];
+            if (src->num_frames <= 0 || src->changing_wall_texture < 0)
+                continue;
+            if (src->dest_eclip == (int32_t)e || src->crit_clip == (int32_t)e) {
+                is_event_target = 1;
+                break;
+            }
+        }
+        if (is_event_target)
+            continue;
+        return (int)e;
     }
     return -1;
 }

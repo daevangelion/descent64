@@ -18,6 +18,7 @@ static d64_gpu_material_t cur_mat;
 static d64_gpu_counts_t cur_cnt;
 static int in_frame;
 static int tex_filter = 1;
+static uint8_t xlu_alpha = 148u;
 static const uint8_t *last_tex;
 static const uint8_t *last_tlut;
 
@@ -29,6 +30,7 @@ static uint32_t sv_used, sp_used, si_used;
 void d64_gpu_init(void)
 {
     tex_filter = 1;
+    xlu_alpha = 148u;
     (void)tex_filter;
 }
 
@@ -36,6 +38,11 @@ void d64_gpu_set_filter(int bilinear)
 {
     tex_filter = bilinear ? 1 : 0;
     (void)tex_filter;
+}
+
+void d64_gpu_set_xlu_alpha(uint8_t alpha)
+{
+    xlu_alpha = alpha;
 }
 
 void d64_gpu_frame_begin(uint16_t clear_rgba5551, int clear_depth)
@@ -46,6 +53,7 @@ void d64_gpu_frame_begin(uint16_t clear_rgba5551, int clear_depth)
     memset(&cur_cnt, 0, sizeof(cur_cnt));
     last_tex = NULL;
     last_tlut = NULL;
+    xlu_alpha = 148u;
     sv_used = sp_used = si_used = 0;
     in_frame = 1;
     uint32_t n = (uint32_t)cur_w * cur_h;
@@ -66,6 +74,7 @@ void d64_gpu_frame_begin_keep(int attach_zbuf)
     memset(&cur_cnt, 0, sizeof(cur_cnt));
     last_tex = NULL;
     last_tlut = NULL;
+    xlu_alpha = 148u;
     sv_used = sp_used = si_used = 0;
     in_frame = 1;
 }
@@ -229,9 +238,11 @@ void d64_gpu_mesh(const d64_gpu_vtx_t *verts, const d64_gpu_part_t *parts,
                         if ((uint16_t)zavg <= z_buf[idx]) {
                             if (cur_mat.flags & D64_GPU_TRANSLUCENT) {
                                 uint16_t dst = fb_buf[idx];
-                                unsigned r = (((col >> 11) & 31u) + ((dst >> 11) & 31u)) >> 1;
-                                unsigned g = (((col >> 6) & 31u) + ((dst >> 6) & 31u)) >> 1;
-                                unsigned b = (((col >> 1) & 31u) + ((dst >> 1) & 31u)) >> 1;
+                                unsigned a = (unsigned)xlu_alpha;
+                                unsigned ia = 255u - a;
+                                unsigned r = (((col >> 11) & 31u) * a + ((dst >> 11) & 31u) * ia) / 255u;
+                                unsigned g = (((col >> 6) & 31u) * a + ((dst >> 6) & 31u) * ia) / 255u;
+                                unsigned b = (((col >> 1) & 31u) * a + ((dst >> 1) & 31u) * ia) / 255u;
                                 fb_buf[idx] = (uint16_t)((r << 11) | (g << 6) | (b << 1) | 1u);
                             } else {
                                 z_buf[idx] = (uint16_t)zavg;

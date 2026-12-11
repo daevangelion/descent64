@@ -126,6 +126,7 @@ typedef struct {
     int16_t  changing_wall_texture;
     int16_t  changing_object_texture;
     uint32_t flags;
+    int32_t  crit_clip;
     int32_t  dest_bm_num;
     int32_t  dest_vclip;
     int32_t  dest_eclip;

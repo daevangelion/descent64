@@ -43,6 +43,7 @@ static struct {
     int clip_shift;
     int mode;
     int tex_filter;
+    uint8_t xlu_alpha;
     int state_stale;
     int initialized;
     int in_frame;
@@ -133,6 +134,7 @@ void d64_gpu_init(void)
     }
     sys_heap_boot_pool_end();
     gpu.tex_filter = 1;
+    gpu.xlu_alpha = 148u;
     gpu.initialized = 1;
     log_printf("gpu: rsp_d3gpu registered overlay=%lu pak_async=%d\n",
                (unsigned long)gpu.overlay, sys_display_pak);
@@ -142,6 +144,15 @@ void d64_gpu_set_filter(int bilinear)
 {
     gpu.tex_filter = bilinear ? 1 : 0;
     gpu.mode = -1;
+}
+
+void d64_gpu_set_xlu_alpha(uint8_t alpha)
+{
+    if (gpu.xlu_alpha == alpha)
+        return;
+    gpu.xlu_alpha = alpha;
+    if (gpu.in_frame && gpu.mode >= 0 && (gpu.mode & D64_GPU_TRANSLUCENT))
+        rdpq_set_fog_color(RGBA32(0, 0, 0, gpu.xlu_alpha));
 }
 
 static void set_3d_mode(int flags, int flat)
@@ -185,7 +196,7 @@ static void set_3d_mode(int flags, int flat)
     }
     rdpq_mode_end();
     if ((changed & D64_GPU_TRANSLUCENT) && (flags & D64_GPU_TRANSLUCENT))
-        rdpq_set_fog_color(RGBA32(0, 0, 0, 148));
+        rdpq_set_fog_color(RGBA32(0, 0, 0, gpu.xlu_alpha));
     gpu.mode = mode;
 }
 
@@ -276,6 +287,7 @@ static void frame_begin_common(int attach_zbuf)
     gpu.tile_key = 0;
     gpu.rsp_material_key = UINT32_MAX;
     gpu.mode = -1;
+    gpu.xlu_alpha = 148u;
     gpu.state_stale = 1;
     gpu.in_frame = 1;
     gpu.in_2d = 0;
