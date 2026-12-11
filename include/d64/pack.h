@@ -21,7 +21,7 @@
 #define D64_PACK_VERSION 1u
 #define D64_MESH_VERSION 2u
 #define D64_SPR_VERSION  2u
-#define D64_ROB_VERSION  2u
+#define D64_ROB_VERSION  3u
 
 /* File IDs in D64F table (sorted ascending). */
 enum {
@@ -510,7 +510,7 @@ typedef struct {
     int8_t   slide_v;    /* D2 UV scroll velocity V (RSP texels/tick) */
 } d64_tex_entry_t;
 
-/* Cooked Entity Mesh Bank (DMSH v2: textured multi-part POFs + submodel tags). */
+/* Cooked Entity Mesh Bank (DMSH v2: textured multi-part POFs + submodel tags + optional rigs). */
 typedef struct {
     uint32_t magic;
     uint32_t version;
@@ -522,7 +522,18 @@ typedef struct {
     uint32_t off_verts;
     uint32_t off_indices;
     uint32_t total_bytes;
+    uint16_t nrigs;
+    uint16_t pad_rig;
+    uint32_t off_rigs;
 } d64_mesh_hdr_t;
+
+typedef struct {
+    uint8_t parent[10];
+    uint8_t pad[2];
+    int16_t offset[10][3]; /* Q13.3 local units relative to parent submodel */
+} d64_mesh_rig_t;
+
+extern char d64_chk_mesh_rig_size[(sizeof(d64_mesh_rig_t) == 72u) ? 1 : -1];
 
 typedef struct {
     uint16_t tex_id;   /* 0xffff = D64_GPU_FLAT, else index into DOBJ */
@@ -537,7 +548,8 @@ typedef struct {
     int8_t   shift;       /* vertex fractional bits right-shift (3 = Q13.3 for POF, 0 = integer) */
     uint8_t  flags;
     uint8_t  n_submodels; /* 1..10 POF submodels */
-    uint8_t  pad[3];
+    uint8_t  rig_idx;     /* 0xFF = static, else index into DMSH rigs[] */
+    uint8_t  pad[2];
 } d64_mesh_entry_t;
 
 /* Cooked Multi-Frame Billboard Sprite Bank (DSPR v2, 16-byte aligned).
@@ -568,14 +580,27 @@ typedef struct {
     uint16_t avg_color;
 } d64_spr_entry_t;
 
-/* Cooked Robot Archetype Table (DROB v2, 16-byte aligned). */
+/* Cooked Robot Archetype Table (DROB v3: stats + articulated joint poses, 16-byte aligned). */
 typedef struct {
     uint32_t magic;
     uint32_t version;
     uint16_t count;
     uint16_t pad;
     uint32_t total_bytes;
+    uint16_t njoints;
+    uint16_t pad_j;
+    uint32_t off_joints;
 } d64_rob_hdr_t;
+
+typedef struct {
+    uint8_t sm;
+    uint8_t pad;
+    int16_t p;
+    int16_t b;
+    int16_t h;
+} d64_rob_joint_t;
+
+extern char d64_chk_rob_joint_size[(sizeof(d64_rob_joint_t) == 8u) ? 1 : -1];
 
 typedef struct {
     uint16_t hp;
@@ -603,6 +628,9 @@ typedef struct {
     uint8_t  d2_flags;     /* D64_ROB_D2_* */
     uint8_t  energy_blobs; /* low nibble: D2 energy_blobs, high nibble: D2 smart_blobs */
     uint8_t  badass;       /* D2 death explosion radius/damage scale (0 = none) */
+    uint16_t anim_off[5];  /* starting index into DROB joints[] for AS_REST..AS_FLINCH */
+    uint8_t  anim_cnt[5];  /* joint count for each state 0..4 */
+    uint8_t  pad_anim;
 } d64_rob_def_t;
 
 /* Cooked Weapon Definition Table (DWPN, 16-byte aligned, 32 B per entry). */

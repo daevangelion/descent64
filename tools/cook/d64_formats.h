@@ -99,6 +99,7 @@ typedef struct {
 #define D64_MAX_OBJ_BITMAPS    600u
 #define D64_MAX_REACTORS       8u
 #define D64_MAX_SOUNDS         256u
+#define D64_MAX_ROBOT_JOINTS   2048u
 
 #define D64_PIG_MAX_VCLIPS     D64_MAX_VCLIPS
 #define D64_PIG_MAX_EFFECTS    D64_MAX_ECLIPS
@@ -138,6 +139,18 @@ typedef struct {
 } d64_pig_wall_anim_t;
 
 typedef struct {
+    int16_t n_joints;
+    int16_t offset;
+} d64_pig_jointlist_t;
+
+typedef struct {
+    int16_t jointnum;
+    int16_t p;
+    int16_t b;
+    int16_t h;
+} d64_pig_jointpos_t;
+
+typedef struct {
     int32_t model_num;
     int32_t n_guns;
     int32_t gun_points[2][3];
@@ -168,6 +181,7 @@ typedef struct {
     uint8_t energy_blobs;
     uint8_t thief;
     uint8_t badass;
+    d64_pig_jointlist_t anim_states[9][5];
 } d64_pig_robot_t;
 
 typedef struct {
@@ -225,6 +239,8 @@ typedef struct {
     d64_pig_wall_anim_t wall_anims[D64_MAX_WCLIPS];
     uint32_t            nrobots;
     d64_pig_robot_t     robots[D64_MAX_ROBOT_TYPES];
+    uint32_t            njoints;
+    d64_pig_jointpos_t  joints[D64_MAX_ROBOT_JOINTS];
     uint32_t            nweapons;
     d64_pig_weapon_t    weapons[D64_MAX_WEAPON_TYPES];
     int32_t             weapon_model_inner[D64_MAX_WEAPON_TYPES];

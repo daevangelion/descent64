@@ -1385,14 +1385,14 @@ int d64_midi_cook_hog(const d64_hog_t *hog,
     memset(cooked, 0, sizeof(cooked));
     uint32_t ncooked = 0;
 
-    static const struct { uint32_t thin; int drop_pan; } k_strip_lvls[4] = {
-        { 0u, 0 }, { 12u, 0 }, { 30u, 1 }, { 120u, 1 }
+    static const struct { uint32_t thin; int drop_pan; } k_strip_lvls[5] = {
+        { 0u, 0 }, { 6u, 0 }, { 12u, 0 }, { 30u, 1 }, { 120u, 1 }
     };
 
     for (uint32_t pi = 0; pi < npicks; ++pi) {
         uint8_t *smf = NULL;
         size_t smf_len = 0;
-        for (int sl = 0; sl < 4; ++sl) {
+        for (int sl = 0; sl < 5; ++sl) {
             free(smf);
             smf = NULL;
             smf_len = 0;
@@ -1401,7 +1401,7 @@ int d64_midi_cook_hog(const d64_hog_t *hog,
                                     &smf, &smf_len) != 0) {
                 break;
             }
-            if (smf_len <= D64_MIDI_ROW_MAX - 8192u)
+            if (smf_len <= D64_MIDI_ROW_MAX - 28672u)
                 break;
         }
         if (smf && smf_len > 0u) {

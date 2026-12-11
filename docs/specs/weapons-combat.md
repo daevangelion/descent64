@@ -141,3 +141,20 @@ Collection radius is `11` world units around the player ship. Every collection e
   - **Solo Campaign**: if `lives > 1`, decrements `lives` and redeploys at spawn with `100` shields, `100` energy, and `60` ticks spawn invulnerability (preserving level door/key progress). If `lives <= 1`, sets `game_over = 1`.
   - **Co-op / Anarchy / Team Anarchy**: respawns automatically after `respawn_ticks`; Anarchy spreads spawns across distinct mine segments.
 - **PvP Hits**: enabled in `D64_MODE_ANARCHY`, `D64_MODE_TEAM_ANARCHY` (opposing team only), or Co-op when `D64_MATCH_FRIENDLY_FIRE` is set. Killing another player awards `+1` kill, `+1000` score, increments `pvp_frags` (and `team_score[team]` in Team Anarchy), and ends the match when `kills >= match.frag_limit`.
+
+
+## Dynamic Flare Point Lighting
+
+- **Lifetime**: Flares live for `150` ticks (`5.0 s` at `30 Hz`, matching Descent 1/2 `Weapon_info[9].lifetime`), sticking to walls/doors on impact (`stuck = 1`, zero velocity).
+- **Active Flare Gathering**: Before submitting visible mine geometry, collect up to `8` active flares (`sh->active && sh->kind == D64_SHOT_FLARE`) with integer world position `(fx, fy, fz)` and intensity `intens` (`0..256`):
+  - Full brightness is `256` with warm deterministic per-flare flicker (`224 + ((tick * 17 + slot * 53) & 31)`).
+  - During the final `30` ticks (`1.0 s`), smoothly fade intensity linearly (`intens = (intens * ttl) / 30`).
+- **Per-Vertex Mine Illumination**:
+  - For each visible segment whose bounding sphere overlaps any active flare's influence sphere (`dist(seg_center, flare) <= seg_radius + 72`), render its batches via a per-vertex dynamic lighting pass instead of static vertex colors.
+  - For each vertex `v` in a lit part, compute distance `d` (fast L2/octagonal approximation `max + (mid + min)/2`) to each flare within `72` world units; accumulate warm orange-yellow additive falloff `w = ((72 - d) * intens) >> 8` (quadratic or steep linear curve):
+    - `R += min(255, (w * 150) >> 6)`
+    - `G += min(255, (w * 115) >> 6)`
+    - `B += min(255, (w * 58) >> 6)`
+    clamping each RGB channel independently to `[0, 255]`.
+  - Apply the same warm brightness boost to doors and robots whose centers lie within `72` world units of an active flare (modulating/brightening their lighting or tint toward warm white-amber).
+- **Flare Visual**: Keep the 3D flare polymodel (`D64_MESH_FLARE`) plus a flickering warm translucent halo billboard scaled by `intens` so stuck flares clearly glow against dark walls.

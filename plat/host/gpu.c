@@ -20,8 +20,8 @@ static int in_frame;
 static const uint8_t *last_tex;
 static const uint8_t *last_tlut;
 
-static d64_gpu_vtx_t scratch_v[512];
-static d64_gpu_part_t scratch_p[32];
+static d64_gpu_vtx_t scratch_v[768];
+static d64_gpu_part_t scratch_p[96];
 static uint8_t scratch_i[1536];
 static uint32_t sv_used, sp_used, si_used;
 
@@ -322,12 +322,12 @@ void d64_gpu_finish(void) { }
 
 d64_gpu_vtx_t *d64_gpu_scratch_verts(uint32_t n)
 {
-    if (sv_used + n > 512u) return NULL;
+    if (sv_used + n > 768u) return NULL;
     d64_gpu_vtx_t *p = scratch_v + sv_used; sv_used += n; return p;
 }
 d64_gpu_part_t *d64_gpu_scratch_parts(uint32_t n)
 {
-    if (sp_used + n > 32u) return NULL;
+    if (sp_used + n > 96u) return NULL;
     d64_gpu_part_t *p = scratch_p + sp_used; sp_used += n; return p;
 }
 uint8_t *d64_gpu_scratch_indices(uint32_t n)

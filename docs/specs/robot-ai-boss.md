@@ -115,3 +115,27 @@ Descent 1 mines twist freely in 6-DOF space (for example, `51` of `64` robots in
 - **Arena Teleportation on Hit**: whenever the Boss takes a burst of damage (`boss_hit_accum >= 120` HP and `teleport_cd == 0`), it emits an explosion flash + alarm roar and **teleports cleanly to another open segment within `2..6` portal hops of its arena** (`teleport_cd = 90` ticks)!
 - **Robot Gating**: every `8` seconds (`240` ticks) while engaged in combat (if active helper count `< 4`), the Boss gates in a Level 7 helper drone into an adjacent segment with an explosion flash!
 - **Boss Death**: spawns a multi-stage explosion chain and immediately triggers mine self-destruct + unlocks the Level 7 exit door!
+
+
+## Articulated Submodel Joint Animations
+
+- **Five-State Joint Pose Machine**:
+  - Each robot archetype carries cooked joint target poses `(submodel, p, b, h)` for the five animation states: `AS_REST (0)`, `AS_ALERT (1)`, `AS_FIRE (2)`, `AS_RECOIL (3)`, and `AS_FLINCH (4)`.
+  - Each robot instance tracks `anim_state`, `anim_prev`, `anim_t` (`0..255` interpolation fraction), and `anim_hold` (ticks before returning to rest/alert).
+  - **Transitions**:
+    - Idle / unaware (`D64_AI_STILL`): target `AS_REST`.
+    - Alert / pursuing / evading: target `AS_ALERT`.
+    - Taking damage: immediately transition to `AS_FLINCH` (`anim_hold = 6..8` ticks) then return to `AS_ALERT`.
+    - Ranged robot firing (`attack_type == 0`): transition to `AS_FIRE` on shot, hold briefly (`4` ticks), transition to `AS_RECOIL` (`6` ticks), then back to `AS_ALERT`.
+    - Melee robot attacking / closing (`attack_type == 1`, e.g., Medium Lifter / Loader): continuously cycle `AS_FIRE <-> AS_RECOIL` while active in melee/pursuit within `96` units of the player (fast swing rate, ~24–32 units of `anim_t` per 30 Hz tick, i.e., ~0.25–0.35 s per half-swing!) so its arms visibly raise and slam down.
+  - **Interpolation**: Advance `anim_t` toward `255` each tick (`+16` normal, `+28` for `attack_type == 1` melee swing or `AS_FLINCH`/`AS_RECOIL`). When `anim_state` changes mid-blend, snapshot current pose or swap `anim_prev = anim_state`, `anim_t = 0`. Interpolate `(p, b, h)` using shortest signed 16-bit angle difference (`(int16_t)(dst - src)`).
+- **Hierarchical Submodel Transform**:
+  - Angles `(p, b, h)` are signed 16-bit turns (`65536 = 360°`, `16384 = 90°`).
+  - Local submodel rotation basis `(r, u, f)` from `(p, b, h)`:
+    - `r = (cb*ch + sp*sb*sh,  sb*cp,  sp*sb*ch - cb*sh)`
+    - `u = (sp*cb*sh - sb*ch,  cb*cp,  sb*sh + sp*cb*ch)`
+    - `f = (sh*cp,            -sp,     ch*cp)`
+  - Starting from root submodel `0` at `(robot.pos, robot.orient)`, resolve every child submodel `sm` from its parent `par = rig.parent[sm]` (parent offset `rig.offset[sm]` in Q13.3 local units):
+    - `world_pos[sm] = world_pos[par] + world_mat[par] * offset[sm]`
+    - `world_mat[sm] = world_mat[par] * local_rot(p, b, h)`
+  - Submit each submodel's parts using `(world_pos[sm], world_mat[sm])`. Static meshes (`rig_idx == 0xFF`) continue using the single-transform fast path.

@@ -2484,7 +2484,8 @@ typedef struct {
     d64_gpu_part_t       *parts;
     d64_mesh_part_meta_t *part_meta;
     d64_mesh_entry_t      entries[D64_MESH_MAX];
-    uint32_t              np, nv, ni;
+    d64_mesh_rig_t        rigs[D64_MESH_MAX];
+    uint32_t              np, nv, ni, nrigs;
 } mesh_build_t;
 
 typedef struct {
@@ -2811,9 +2812,42 @@ static void flush_rsp_part(mesh_build_t *mb, const d64_gpu_vtx_t *pv, uint32_t p
     mb->ni += pnt * 3u;
 }
 
+static int pof_needs_rig(const d64_pig_tables_t *tbl, int32_t model_num)
+{
+    if (!tbl || model_num < 0 || (uint32_t)model_num >= tbl->npofs || tbl->njoints == 0u)
+        return 0;
+    if (tbl->pofs[(uint32_t)model_num].n_submodels <= 1)
+        return 0;
+    for (uint32_t r = 0u; r < tbl->nrobots; ++r) {
+        const d64_pig_robot_t *rb = &tbl->robots[r];
+        int ng;
+        if (rb->model_num != model_num)
+            continue;
+        ng = rb->n_guns;
+        if (ng < 0) ng = 0;
+        if (ng > 8) ng = 8;
+        for (int g = 0; g <= ng; ++g) {
+            for (int st = 0; st < 5; ++st) {
+                int16_t nj = rb->anim_states[g][st].n_joints;
+                int16_t off = rb->anim_states[g][st].offset;
+                if (nj <= 0 || off < 0 || (uint32_t)(off + nj) > tbl->njoints)
+                    continue;
+                for (int k = 0; k < nj; ++k) {
+                    const d64_pig_jointpos_t *jp = &tbl->joints[(uint32_t)(off + k)];
+                    if (jp->jointnum > 0 && jp->jointnum < 10 &&
+                        (jp->p != 0 || jp->b != 0 || jp->h != 0))
+                        return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int add_pof_mesh(mesh_build_t *mb, objtex_list_t *objtex, unsigned slot,
                         const d64_pig_t *pig, const d64_pig_tables_t *tbl,
-                        const uint8_t pal_rgb[768], int32_t model_num, int luminous_white)
+                        const uint8_t pal_rgb[768], int32_t model_num, int luminous_white,
+                        int want_rig)
 {
     if (!pig || !tbl || model_num < 0 || (uint32_t)model_num >= tbl->npofs)
         return -1;
@@ -2850,6 +2884,7 @@ static int add_pof_mesh(mesh_build_t *mb, objtex_list_t *objtex, unsigned slot,
     int nsub = pof->n_submodels;
     if (nsub < 1) nsub = 1;
     if (nsub > 10) nsub = 10;
+    int use_rig = (want_rig && nsub > 1 && mb->nrigs < D64_MESH_MAX);
 
     if (nsub > 1) {
         ctx.skip_subcall = 1;
@@ -2858,13 +2893,15 @@ static int add_pof_mesh(mesh_build_t *mb, objtex_list_t *objtex, unsigned slot,
             if (sp < 0 || (size_t)sp >= ctx.blob_len)
                 continue;
             int32_t ox = 0, oy = 0, oz = 0;
-            uint8_t cur = (uint8_t)s;
-            int guard = 0;
-            while (cur < 10u && cur != 0xffu && guard++ < 10) {
-                ox += pof->submodel_offsets[cur][0];
-                oy += pof->submodel_offsets[cur][1];
-                oz += pof->submodel_offsets[cur][2];
-                cur = pof->submodel_parents[cur];
+            if (!use_rig) {
+                uint8_t cur = (uint8_t)s;
+                int guard = 0;
+                while (cur < 10u && cur != 0xffu && guard++ < 10) {
+                    ox += pof->submodel_offsets[cur][0];
+                    oy += pof->submodel_offsets[cur][1];
+                    oz += pof->submodel_offsets[cur][2];
+                    cur = pof->submodel_parents[cur];
+                }
             }
             memset(ctx.visited, 0, ctx.blob_len);
             ctx.cur_submodel = (uint8_t)s;
@@ -2954,6 +2991,27 @@ static int add_pof_mesh(mesh_build_t *mb, objtex_list_t *objtex, unsigned slot,
     mb->entries[slot].shift       = 3; /* Q13.3 right-shift (v = q16 >> 13, world = v / 8) */
     mb->entries[slot].flags       = 1u; /* bit 0 = cooked from POF */
     mb->entries[slot].n_submodels = (uint8_t)nsub;
+    if (use_rig) {
+        d64_mesh_rig_t *rig = &mb->rigs[mb->nrigs];
+        memset(rig, 0, sizeof(*rig));
+        for (int s = 0; s < 10; ++s) {
+            if (s < nsub) {
+                uint8_t par = pof->submodel_parents[s];
+                rig->parent[s] = (s == 0 || par >= (uint8_t)nsub) ? 0xffu : par;
+                for (int k = 0; k < 3; ++k) {
+                    int32_t v = pof->submodel_offsets[s][k] >> 13;
+                    if (v < -32767) v = -32767;
+                    if (v > 32767)  v = 32767;
+                    rig->offset[s][k] = (int16_t)v;
+                }
+            } else {
+                rig->parent[s] = 0xffu;
+            }
+        }
+        mb->entries[slot].rig_idx = (uint8_t)mb->nrigs++;
+    } else {
+        mb->entries[slot].rig_idx = 0xffu;
+    }
     return 0;
 }
 
@@ -2994,6 +3052,7 @@ static void add_octa_mesh(mesh_build_t *mb, unsigned slot, int16_t sx, int16_t s
     mb->entries[slot].shift       = 0;
     mb->entries[slot].flags       = 0u;
     mb->entries[slot].n_submodels = 1u;
+    mb->entries[slot].rig_idx     = 0xffu;
 }
 
 static void make_synth_objtex_32(uint8_t out32[1024])
@@ -3112,6 +3171,8 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     mesh_build_t mb;
     objtex_list_t objtex;
     memset(&mb, 0, sizeof(mb));
+    for (unsigned i = 0u; i < D64_MESH_MAX; ++i)
+        mb.entries[i].rig_idx = 0xffu;
     memset(&objtex, 0, sizeof(objtex));
     mb.verts     = (d64_gpu_vtx_t *)calloc(DMSH_MAX_VERTS, sizeof(d64_gpu_vtx_t));
     mb.indices   = (uint8_t *)calloc(DMSH_MAX_INDICES, 1u);
@@ -3138,7 +3199,8 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
             if (robot_mesh_slot)
                 robot_mesh_slot[r] = (uint8_t)model_to_slot[mnum];
             add_octa_mesh(&mb, r, 5, 4, 5, 180, 120, 96, white);
-        } else if (add_pof_mesh(&mb, &objtex, r, pig, tbl, pal_rgb, mnum, 0) == 0) {
+        } else if (add_pof_mesh(&mb, &objtex, r, pig, tbl, pal_rgb, mnum, 0,
+                                pof_needs_rig(tbl, mnum)) == 0) {
             if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS)
                 model_to_slot[mnum] = (int16_t)r;
             if (robot_mesh_slot)
@@ -3158,7 +3220,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 24: Mine Reactor (Registered POF[39], Shareware reactor.pof, or D2 reactor 0) */
     {
         int32_t rm = (tbl && tbl->reactor_modelnum >= 0) ? tbl->reactor_modelnum : -1;
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_REACTOR, pig, tbl, pal_rgb, rm, 0) == 0) {
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_REACTOR, pig, tbl, pal_rgb, rm, 0, 0) == 0) {
             if (rm >= 0 && (uint32_t)rm < D64_MAX_POF_MODELS)
                 model_to_slot[rm] = (int16_t)D64_MESH_REACTOR;
             pof_ok++;
@@ -3170,9 +3232,9 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 25: Pyro-GX Player Ship */
     {
         int32_t sm = tbl ? tbl->player_ship_model : -1;
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_SHIP, pig, tbl, pal_rgb, sm, 0) == 0 ||
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_SHIP, pig, tbl, pal_rgb, sm, 0, 0) == 0 ||
             (!is_d2 && pig && pig->data_off >= 0x10000u &&
-             add_pof_mesh(&mb, &objtex, D64_MESH_SHIP, pig, tbl, pal_rgb, 44, 0) == 0))
+             add_pof_mesh(&mb, &objtex, D64_MESH_SHIP, pig, tbl, pal_rgb, 44, 0, 0) == 0))
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_SHIP, 6, 3, 8, 76, 180, 240, white);
@@ -3181,7 +3243,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 26: Laser Outer Sheath — luminous white tinted by weapon color */
     {
         int32_t lm = tbl_wpn_model(tbl, 0u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_LASER, pig, tbl, pal_rgb, lm, 1) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_LASER, pig, tbl, pal_rgb, lm, 1, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_LASER, 1, 1, 5, 255, 255, 255, white);
@@ -3190,7 +3252,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 27: Concussion Missile (textured!) */
     {
         int32_t cm = tbl_wpn_model(tbl, 8u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_MISSILE, pig, tbl, pal_rgb, cm, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_MISSILE, pig, tbl, pal_rgb, cm, 0, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_MISSILE, 2, 2, 7, 255, 255, 255, white);
@@ -3201,7 +3263,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
         int32_t mm = tbl_wpn_model(tbl, 18u);
         if (mm < 0) mm = tbl_wpn_model(tbl, 17u);
         if (mm < 0) mm = tbl_wpn_model(tbl, 8u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_MISSILE_HVY, pig, tbl, pal_rgb, mm, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_MISSILE_HVY, pig, tbl, pal_rgb, mm, 0, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_MISSILE_HVY, 3, 3, 8, 255, 255, 255, white);
@@ -3214,7 +3276,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     {
         int32_t fm = tbl_wpn_model(tbl, 14u);
         if (fm < 0) fm = tbl_wpn_model(tbl, 1u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_FUSION, pig, tbl, pal_rgb, fm, 1) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_FUSION, pig, tbl, pal_rgb, fm, 1, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_FUSION, 2, 2, 6, 255, 255, 255, white);
@@ -3223,7 +3285,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 31: Flare (textured!) */
     {
         int32_t flm = tbl_wpn_model(tbl, 9u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_FLARE, pig, tbl, pal_rgb, flm, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_FLARE, pig, tbl, pal_rgb, flm, 0, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_FLARE, 1, 1, 4, 255, 255, 192, white);
@@ -3232,7 +3294,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 32: Intact Mine Exit Structure (textured!) */
     {
         int32_t ex_m = (tbl && tbl->exit_modelnum >= 0) ? tbl->exit_modelnum : -1;
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_EXIT, pig, tbl, pal_rgb, ex_m, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_EXIT, pig, tbl, pal_rgb, ex_m, 0, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_EXIT, 22, 18, 22, 168, 172, 184, white);
@@ -3241,7 +3303,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 33: Destroyed Mine Exit Crater (textured!) */
     {
         int32_t dex_m = (tbl && tbl->destroyed_exit_modelnum >= 0) ? tbl->destroyed_exit_modelnum : -1;
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_EXIT_DESTROYED, pig, tbl, pal_rgb, dex_m, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_EXIT_DESTROYED, pig, tbl, pal_rgb, dex_m, 0, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_EXIT_DESTROYED, 24, 8, 24, 108, 92, 80, white);
@@ -3250,7 +3312,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     /* Slot 34: Laser Inner Core — luminous white tinted by bright core color */
     {
         int32_t lim = tbl_wpn_inner(tbl, 0u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_LASER_INNER, pig, tbl, pal_rgb, lim, 1) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_LASER_INNER, pig, tbl, pal_rgb, lim, 1, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_LASER_INNER, 1, 1, 4, 255, 255, 255, white);
@@ -3260,7 +3322,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     {
         int32_t fim = tbl_wpn_inner(tbl, 14u);
         if (fim < 0) fim = tbl_wpn_inner(tbl, 1u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_FUSION_INNER, pig, tbl, pal_rgb, fim, 1) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_FUSION_INNER, pig, tbl, pal_rgb, fim, 1, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_FUSION_INNER, 1, 1, 5, 255, 255, 255, white);
@@ -3270,7 +3332,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     {
         int32_t hm = tbl_wpn_model(tbl, 15u);
         if (hm < 0) hm = tbl_wpn_model(tbl, 8u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_HOMING, pig, tbl, pal_rgb, hm, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_HOMING, pig, tbl, pal_rgb, hm, 0, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_HOMING, 2, 2, 7, 255, 224, 96, white);
@@ -3280,7 +3342,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     {
         int32_t smm = tbl_wpn_model(tbl, 17u);
         if (smm < 0) smm = tbl_wpn_model(tbl, 8u);
-        if (add_pof_mesh(&mb, &objtex, D64_MESH_SMART, pig, tbl, pal_rgb, smm, 0) == 0)
+        if (add_pof_mesh(&mb, &objtex, D64_MESH_SMART, pig, tbl, pal_rgb, smm, 0, 0) == 0)
             pof_ok++;
         else
             add_octa_mesh(&mb, D64_MESH_SMART, 3, 3, 8, 96, 224, 255, white);
@@ -3301,7 +3363,8 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
                 if (robot_mesh_slot)
                     robot_mesh_slot[r] = (uint8_t)model_to_slot[mnum];
             } else if (mesh_count < D64_MESH_MAX &&
-                       add_pof_mesh(&mb, &objtex, mesh_count, pig, tbl, pal_rgb, mnum, 0) == 0) {
+                       add_pof_mesh(&mb, &objtex, mesh_count, pig, tbl, pal_rgb, mnum, 0,
+                                    pof_needs_rig(tbl, mnum)) == 0) {
                 if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS)
                     model_to_slot[mnum] = (int16_t)mesh_count;
                 if (robot_mesh_slot)
@@ -3325,7 +3388,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
                 if (reactor_mesh_slot)
                     reactor_mesh_slot[ri] = (uint8_t)model_to_slot[mnum];
             } else if (mesh_count < D64_MESH_MAX &&
-                       add_pof_mesh(&mb, &objtex, mesh_count, pig, tbl, pal_rgb, mnum, 0) == 0) {
+                       add_pof_mesh(&mb, &objtex, mesh_count, pig, tbl, pal_rgb, mnum, 0, 0) == 0) {
                 if (mnum >= 0 && (uint32_t)mnum < D64_MAX_POF_MODELS)
                     model_to_slot[mnum] = (int16_t)mesh_count;
                 if (reactor_mesh_slot)
@@ -3340,12 +3403,14 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
             *out_reactor_base = (mesh_count > rbase) ? rbase : 0u;
     }
 
-    uint32_t off_e  = align16((uint32_t)sizeof(d64_mesh_hdr_t));
-    uint32_t off_p  = align16(off_e + mesh_count * (uint32_t)sizeof(d64_mesh_entry_t));
-    uint32_t off_pm = align16(off_p + mb.np * (uint32_t)sizeof(d64_gpu_part_t));
-    uint32_t off_v  = align16(off_pm + mb.np * (uint32_t)sizeof(d64_mesh_part_meta_t));
-    uint32_t off_i  = align16(off_v + mb.nv * (uint32_t)sizeof(d64_gpu_vtx_t));
-    uint32_t total  = align16(off_i + mb.ni);
+    uint32_t off_e    = align16((uint32_t)sizeof(d64_mesh_hdr_t));
+    uint32_t off_p    = align16(off_e + mesh_count * (uint32_t)sizeof(d64_mesh_entry_t));
+    uint32_t off_pm   = align16(off_p + mb.np * (uint32_t)sizeof(d64_gpu_part_t));
+    uint32_t off_v    = align16(off_pm + mb.np * (uint32_t)sizeof(d64_mesh_part_meta_t));
+    uint32_t off_i    = align16(off_v + mb.nv * (uint32_t)sizeof(d64_gpu_vtx_t));
+    uint32_t off_rigs = mb.nrigs ? align16(off_i + mb.ni) : 0u;
+    uint32_t total    = mb.nrigs ? align16(off_rigs + mb.nrigs * (uint32_t)sizeof(d64_mesh_rig_t))
+                                 : align16(off_i + mb.ni);
 
     if (mb.nv > 65535u || mb.ni > 65535u || total > 352u * 1024u) {
         printf("cook: DMSH v2 budget exceeded (verts=%u idx=%u bytes=%u > 352 KiB)\n",
@@ -3372,6 +3437,9 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
     h->off_verts     = be32(off_v);
     h->off_indices   = be32(off_i);
     h->total_bytes   = be32(total);
+    h->nrigs         = be16((uint16_t)mb.nrigs);
+    h->pad_rig       = 0u;
+    h->off_rigs      = be32(off_rigs);
 
     d64_mesh_entry_t     *oe  = (d64_mesh_entry_t *)(buf + off_e);
     d64_gpu_part_t       *op  = (d64_gpu_part_t *)(buf + off_p);
@@ -3384,6 +3452,7 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
         oe[i].shift       = mb.entries[i].shift;
         oe[i].flags       = mb.entries[i].flags;
         oe[i].n_submodels = mb.entries[i].n_submodels ? mb.entries[i].n_submodels : 1u;
+        oe[i].rig_idx     = mb.entries[i].rig_idx;
     }
     for (uint32_t i = 0; i < mb.np; ++i) {
         op[i].vtx_first  = be16(mb.parts[i].vtx_first);
@@ -3405,8 +3474,18 @@ static void cook_meshes(const d64_pig_t *pig, const d64_pig_tables_t *tbl,
         ov[i].ba  = be16(mb.verts[i].ba);
     }
     memcpy(buf + off_i, mb.indices, mb.ni);
-    printf("cook: DMSH v2 bank slots=%u pof=%u parts=%u verts=%u idx=%u objtex=%u (%u bytes = %.1f KiB)\n",
-           mesh_count, pof_ok, mb.np, mb.nv, mb.ni, (unsigned)objtex.count,
+    if (mb.nrigs > 0u) {
+        d64_mesh_rig_t *or = (d64_mesh_rig_t *)(buf + off_rigs);
+        for (uint32_t i = 0u; i < mb.nrigs; ++i) {
+            memcpy(or[i].parent, mb.rigs[i].parent, sizeof(or[i].parent));
+            for (int s = 0; s < 10; ++s) {
+                for (int k = 0; k < 3; ++k)
+                    or[i].offset[s][k] = bes16(mb.rigs[i].offset[s][k]);
+            }
+        }
+    }
+    printf("cook: DMSH v2 bank slots=%u pof=%u rigs=%u parts=%u verts=%u idx=%u objtex=%u (%u bytes = %.1f KiB)\n",
+           mesh_count, pof_ok, mb.nrigs, mb.np, mb.nv, mb.ni, (unsigned)objtex.count,
            total, (double)total / 1024.0);
     if (out_pof_ok) *out_pof_ok = pof_ok;
     pack_add(D64_FID_MESHES, buf, total);
@@ -3704,23 +3783,93 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
     pack_add(D64_FID_SPRITES, buf, total);
 }
 
-/* --- Cook Robot Archetype Table (DROB v2: 24 D1 or up to 72 D2 entries) --- */
+/* --- Cook Robot Archetype Table (DROB v3: 24 D1 or up to 72 D2 entries + joint poses) --- */
 static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
                         const uint8_t robot_mesh_slot[D64_ROB_MAX])
 {
     uint32_t rcount = (is_d2 && tbl && tbl->nrobots > 0u) ? tbl->nrobots : D64_ROB_COUNT;
     if (rcount > D64_ROB_MAX)
         rcount = D64_ROB_MAX;
-    uint32_t total = align16((uint32_t)sizeof(d64_rob_hdr_t) +
-                             rcount * (uint32_t)sizeof(d64_rob_def_t));
+
+    enum { MAX_COOKED_JOINTS = 4096 };
+    d64_rob_joint_t *jbuf = (d64_rob_joint_t *)calloc(MAX_COOKED_JOINTS, sizeof(d64_rob_joint_t));
+    uint16_t anim_off_tmp[D64_ROB_MAX][5];
+    uint8_t  anim_cnt_tmp[D64_ROB_MAX][5];
+    uint32_t njoints = 0u;
+    memset(anim_off_tmp, 0, sizeof(anim_off_tmp));
+    memset(anim_cnt_tmp, 0, sizeof(anim_cnt_tmp));
+    if (!jbuf) { g_pack_err = 1; return; }
+
+    /* Gather deduplicated non-zero submodel target poses per (robot, state 0..4). */
+    if (tbl && tbl->njoints > 0u) {
+        for (unsigned r = 0u; r < rcount && r < tbl->nrobots; ++r) {
+            const d64_pig_robot_t *src = &tbl->robots[r];
+            int ng = src->n_guns;
+            int has_nonzero = 0;
+            d64_rob_joint_t state_j[5][10];
+            uint8_t state_cnt[5];
+            if (ng < 0) ng = 0;
+            if (ng > 8) ng = 8;
+            memset(state_cnt, 0, sizeof(state_cnt));
+
+            for (int st = 0; st < 5; ++st) {
+                uint8_t seen[10];
+                memset(seen, 0, sizeof(seen));
+                for (int g = 0; g <= ng; ++g) {
+                    int16_t nj = src->anim_states[g][st].n_joints;
+                    int16_t off = src->anim_states[g][st].offset;
+                    if (nj <= 0 || off < 0 || (uint32_t)(off + nj) > tbl->njoints)
+                        continue;
+                    for (int k = 0; k < nj; ++k) {
+                        const d64_pig_jointpos_t *jp = &tbl->joints[(uint32_t)(off + k)];
+                        if (jp->jointnum < 1 || jp->jointnum >= 10)
+                            continue;
+                        if (jp->p == 0 && jp->b == 0 && jp->h == 0)
+                            continue;
+                        if (seen[jp->jointnum])
+                            continue;
+                        seen[jp->jointnum] = 1u;
+                        has_nonzero = 1;
+                        if (state_cnt[st] < 10u) {
+                            d64_rob_joint_t *dst = &state_j[st][state_cnt[st]++];
+                            dst->sm  = (uint8_t)jp->jointnum;
+                            dst->pad = 0u;
+                            dst->p   = jp->p;
+                            dst->b   = jp->b;
+                            dst->h   = jp->h;
+                        }
+                    }
+                }
+            }
+            if (has_nonzero) {
+                for (int st = 0; st < 5; ++st) {
+                    if (state_cnt[st] > 0u && njoints + state_cnt[st] <= MAX_COOKED_JOINTS) {
+                        anim_off_tmp[r][st] = (uint16_t)njoints;
+                        anim_cnt_tmp[r][st] = state_cnt[st];
+                        for (uint8_t k = 0u; k < state_cnt[st]; ++k)
+                            jbuf[njoints++] = state_j[st][k];
+                    }
+                }
+            }
+        }
+    }
+
+    uint32_t off_joints = njoints ? align16((uint32_t)sizeof(d64_rob_hdr_t) +
+                                            rcount * (uint32_t)sizeof(d64_rob_def_t)) : 0u;
+    uint32_t total = njoints ? align16(off_joints + njoints * (uint32_t)sizeof(d64_rob_joint_t))
+                             : align16((uint32_t)sizeof(d64_rob_hdr_t) +
+                                       rcount * (uint32_t)sizeof(d64_rob_def_t));
     uint8_t *buf = (uint8_t *)calloc(1, total);
-    if (!buf) { g_pack_err = 1; return; }
+    if (!buf) { free(jbuf); g_pack_err = 1; return; }
 
     d64_rob_hdr_t *rh = (d64_rob_hdr_t *)buf;
     rh->magic       = be32(D64_ROB_MAGIC);
     rh->version     = be32(D64_ROB_VERSION);
     rh->count       = be16((uint16_t)rcount);
     rh->total_bytes = be32(total);
+    rh->njoints     = be16((uint16_t)njoints);
+    rh->pad_j       = 0u;
+    rh->off_joints  = be32(off_joints);
 
     d64_rob_def_t *rd = (d64_rob_def_t *)(buf + sizeof(*rh));
     unsigned real_rob = 0u;
@@ -3810,6 +3959,11 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
                     rd[r].gun_pts[g][k] = bes16((int16_t)gp);
                 }
             }
+            for (int st = 0; st < 5; ++st) {
+                rd[r].anim_off[st] = be16(anim_off_tmp[r][st]);
+                rd[r].anim_cnt[st] = anim_cnt_tmp[r][st];
+            }
+            rd[r].pad_anim = 0u;
             real_rob++;
         } else {
             static const int16_t  k_def_fov[5] = { 4096, 0, -4096, -8192, -16384 };
@@ -3850,8 +4004,20 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
         }
     }
 
-    printf("cook: DROB v2 table %u/%u real defs (%u bytes)\n",
-           real_rob, rcount, total);
+    if (njoints > 0u) {
+        d64_rob_joint_t *oj = (d64_rob_joint_t *)(buf + off_joints);
+        for (uint32_t j = 0u; j < njoints; ++j) {
+            oj[j].sm  = jbuf[j].sm;
+            oj[j].pad = 0u;
+            oj[j].p   = bes16(jbuf[j].p);
+            oj[j].b   = bes16(jbuf[j].b);
+            oj[j].h   = bes16(jbuf[j].h);
+        }
+    }
+    free(jbuf);
+
+    printf("cook: DROB v3 table %u/%u real defs, %u joints (%u bytes)\n",
+           real_rob, rcount, njoints, total);
     pack_add(D64_FID_ROBOTS, buf, total);
 }
 

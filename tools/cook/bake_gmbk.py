@@ -68,18 +68,28 @@ def bake_gmbk(sf2_path, out_path, rate_hz=11025, attack_max=0.10, unlooped_max=0
     sample_recs = []  # (adpcm_off, nsamples, loop, h1, h2, q8)
     adpcm_blob = bytearray()
 
-    def intern_region_sample(reg):
+    def intern_region_sample(reg, play_key=None):
         span = font.span(reg)
         mode = reg.value(sf2.SAMPLE_MODES) & 3
         root = reg.value(sf2.ROOT_KEY)
         root = reg.sample.pitch if root < 0 else root
-        skey = (span, mode, root)
+        fc_c = reg.value(sf2.FILTER_FC)
+        mod_fc = reg.value(sf2.MOD_ENV_FC)
+        mod_p = reg.value(sf2.MOD_ENV_PITCH)
+        dec_m = reg.value(sf2.DECAY_MOD) if abs(mod_p) >= 100 else 0
+        eff_rate = min(float(reg.sample.rate), float(rate_hz))
+        if play_key is not None:
+            tune = reg.value(sf2.COARSE_TUNE) * 100 + reg.value(sf2.FINE_TUNE) + reg.sample.correction
+            cents = (play_key - root) * reg.value(sf2.SCALE_TUNING) + tune
+            if cents < 0:
+                eff_rate = min(float(reg.sample.rate), float(rate_hz) * 2.0,
+                               float(rate_hz) / (2.0 ** (cents / 1200.0)))
+        skey = (span, mode, root, fc_c, mod_fc, mod_p, dec_m, round(eff_rate, 1))
         if skey in sample_map:
             return sample_map[skey]
         if len(sample_recs) >= 255:
             # Cap at 255 unique samples so region[2] stays uint8_t (exact n64midi MIDS layout)
             return 0
-        eff_rate = min(float(reg.sample.rate), float(rate_hz))
         pcm, loop, q8 = cook._build_sf2_sample(font, reg, level, eff_rate)
         enc = adpcm.encode(pcm, 4)
         h1 = h2 = 0
@@ -102,7 +112,7 @@ def bake_gmbk(sf2_path, out_path, rate_hz=11025, attack_max=0.10, unlooped_max=0
         att_cb = max(0, min(1440, int(round(v(sf2.ATTENUATION) * 0.4))))
         sus_cb = max(0, min(1440, v(sf2.SUSTAIN_VOL)))
         excl = max(0, min(255, v(sf2.EXCLUSIVE_CLASS)))
-        flags = 1 if (v(sf2.SAMPLE_MODES) & 3) in (1, 3) else 0
+        flags = 1 if sample_recs[sidx][2] != NO_LOOP else 0
         return REGION.pack(
             lo, hi, sidx, max(0, min(127, root)), tune,
             max(0, min(255, v(sf2.SCALE_TUNING))), pan, att_cb, excl, flags,
@@ -130,7 +140,7 @@ def bake_gmbk(sf2_path, out_path, rate_hz=11025, attack_max=0.10, unlooped_max=0
         reg = _pick_drum_region(font, key)
         if reg is None:
             continue
-        sidx = intern_region_sample(reg)
+        sidx = intern_region_sample(reg, play_key=key)
         regions.append(pack_region(key, key, sidx, reg))
         drum_count += 1
     if drum_count > 0:

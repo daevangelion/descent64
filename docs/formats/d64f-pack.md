@@ -69,3 +69,20 @@ All payloads are **big-endian**, **16-byte aligned**, and **zero-pointer-fixup**
 | `zbuf` | `150 KiB` | `320×240` 16-bit depth buffer (Bank 3) |
 | `stack` | `64 KiB` | Main stack |
 Total = `3642 KiB` of `4096 KiB` (**454 KiB free headroom** on stock 4 MiB N64!).
+
+
+## `DMSH` v2 Articulated Rig Extension & `DROB` v3 Joint Poses
+
+- **`DMSH` (`d64_mesh_hdr_t` v2)**:
+  - Keeps existing `entries`, `parts`, `part_meta`, `verts`, `indices`, and appends an optional 16-byte-aligned `d64_mesh_rig_t rigs[nrigs]` table (`off_rigs`, `nrigs` stored in `d64_mesh_hdr_t`).
+  - `d64_mesh_entry_t.pad[0]` becomes `uint8_t rig_idx` (`0xFF` = static mesh with submodel offsets pre-baked into root coordinates; `0..nrigs-1` = articulated mesh with submodel `1..9` vertices baked in submodel-local coordinates).
+  - `d64_mesh_rig_t` (`72` bytes): `uint8_t parent[10]`, `uint8_t pad[2]`, `int16_t offset[10][3]` (Q13.3 local units relative to parent submodel, matching `shift = 3`).
+  - Single-submodel meshes and non-animated POFs remain static (`rig_idx = 0xFF`) for zero overhead.
+- **`DROB` (`d64_rob_hdr_t` v3)**:
+  - Header adds `uint16_t njoints` and `uint32_t off_joints` pointing to a 16-byte-aligned `d64_rob_joint_t joints[njoints]` table.
+  - Each `d64_rob_joint_t` (`8` bytes): `uint8_t sm; uint8_t pad; int16_t p, b, h;`.
+  - Each `d64_rob_def_t` adds `uint16_t anim_off[5]`, `uint8_t anim_cnt[5]`, `uint8_t pad_anim` indexing the deduplicated union of submodel target poses across `gun = 0..n_guns` for each state `0..4` (`AS_REST..AS_FLINCH`).
+  - **Cooker extraction**:
+    - D1 `DESCENT.PIG` v1.4a: `N_robot_joints` (`uint32_t` = `500`) immediately follows `Robot_info[30]` (`0x0cf1c` count, `0x0cf20` array of `8`-byte `{ int16_t jointnum, p, b, h }`); each `Robot_info` (`486` B) holds `anim_states[9][5]` (`45 × 4` B of `{ int16_t n_joints, offset }`) at byte offset `+302`.
+    - D2 `DESCENT2.HAM` v3: `N_robot_joints` immediately follows `d2_robot_info[n_robots]` (`480` B each, `anim_states[9][5]` at byte offset `+296`, sentinel `0x0000ABCD` at `+476`).
+  - Only POFs referenced by a robot with at least one non-zero joint pose (or `n_submodels > 1` with animated states) are emitted as articulated rigs (`rig_idx != 0xFF`).

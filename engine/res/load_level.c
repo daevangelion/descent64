@@ -268,6 +268,8 @@ static void fixup_mesh_endian(uint8_t *buf)
     h->off_verts = sw32(h->off_verts);
     h->off_indices = sw32(h->off_indices);
     h->total_bytes = sw32(h->total_bytes);
+    h->nrigs = sw16(h->nrigs);
+    h->off_rigs = sw32(h->off_rigs);
     d64_mesh_entry_t *e = (d64_mesh_entry_t *)(buf + h->off_entries);
     uint32_t max_parts = h->nparts;
     for (uint32_t i = 0; i < h->count; ++i) {
@@ -283,6 +285,15 @@ static void fixup_mesh_endian(uint8_t *buf)
         pm[i].tex_id = sw16(pm[i].tex_id);
     uint32_t nverts = (h->off_indices - h->off_verts) / (uint32_t)sizeof(d64_gpu_vtx_t);
     swap_vtx_array((d64_gpu_vtx_t *)(buf + h->off_verts), nverts);
+    if (h->nrigs > 0u && h->off_rigs > 0u && h->off_rigs < h->total_bytes) {
+        d64_mesh_rig_t *rigs = (d64_mesh_rig_t *)(buf + h->off_rigs);
+        for (uint32_t i = 0u; i < h->nrigs; ++i) {
+            for (int s = 0; s < 10; ++s) {
+                for (int k = 0; k < 3; ++k)
+                    rigs[i].offset[s][k] = sws16(rigs[i].offset[s][k]);
+            }
+        }
+    }
 }
 
 static void fixup_sprites_endian(uint8_t *buf)
@@ -315,6 +326,8 @@ static void fixup_robots_endian(uint8_t *buf)
     h->version = sw32(h->version);
     h->count = sw16(h->count);
     h->total_bytes = sw32(h->total_bytes);
+    h->njoints = sw16(h->njoints);
+    h->off_joints = sw32(h->off_joints);
     d64_rob_def_t *d = (d64_rob_def_t *)(buf + sizeof(*h));
     for (uint32_t i = 0; i < h->count; ++i) {
         d[i].hp = sw16(d[i].hp);
@@ -322,10 +335,19 @@ static void fixup_robots_endian(uint8_t *buf)
         for (int k = 0; k < 5; ++k) {
             d[i].fov_q14[k] = sws16(d[i].fov_q14[k]);
             d[i].fire_wait_ticks[k] = sw16(d[i].fire_wait_ticks[k]);
+            d[i].anim_off[k] = sw16(d[i].anim_off[k]);
         }
         for (int g = 0; g < 2; ++g) {
             for (int k = 0; k < 3; ++k)
                 d[i].gun_pts[g][k] = sws16(d[i].gun_pts[g][k]);
+        }
+    }
+    if (h->njoints > 0u && h->off_joints > 0u && h->off_joints < h->total_bytes) {
+        d64_rob_joint_t *j = (d64_rob_joint_t *)(buf + h->off_joints);
+        for (uint32_t i = 0u; i < h->njoints; ++i) {
+            j[i].p = sws16(j[i].p);
+            j[i].b = sws16(j[i].b);
+            j[i].h = sws16(j[i].h);
         }
     }
 }
@@ -510,9 +532,11 @@ static uint32_t load_meshes(void)
     g_res_meshes.part_meta = (const d64_mesh_part_meta_t *)(buf + h->off_part_meta);
     g_res_meshes.verts = (const d64_gpu_vtx_t *)(buf + h->off_verts);
     g_res_meshes.indices = (const uint8_t *)(buf + h->off_indices);
+    g_res_meshes.rigs = (h->nrigs > 0u && h->off_rigs > 0u && h->off_rigs < f.size)
+                            ? (const d64_mesh_rig_t *)(buf + h->off_rigs) : NULL;
     g_res_meshes.loaded = 1;
-    log_printf("load: DMSH v2 slots=%u parts=%u bytes=%lu\n",
-               (unsigned)h->count, (unsigned)h->nparts, (unsigned long)f.size);
+    log_printf("load: DMSH v2 slots=%u rigs=%u parts=%u bytes=%lu\n",
+               (unsigned)h->count, (unsigned)h->nrigs, (unsigned)h->nparts, (unsigned long)f.size);
     return 0u;
 }
 
@@ -592,8 +616,11 @@ static uint32_t load_robots(void)
         return 4u;
     g_res_robots.hdr = h;
     g_res_robots.defs = (const d64_rob_def_t *)(buf + sizeof(*h));
+    g_res_robots.joints = (h->njoints > 0u && h->off_joints > 0u && h->off_joints < f.size)
+                              ? (const d64_rob_joint_t *)(buf + h->off_joints) : NULL;
     g_res_robots.loaded = 1;
-    log_printf("load: DROB defs=%u bytes=%lu\n", (unsigned)h->count, (unsigned long)f.size);
+    log_printf("load: DROB v3 defs=%u joints=%u bytes=%lu\n",
+               (unsigned)h->count, (unsigned)h->njoints, (unsigned long)f.size);
     return 0u;
 }
 

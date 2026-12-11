@@ -1107,6 +1107,28 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
         r->cloak_type     = buf[o + 296u];
         r->attack_type    = buf[o + 297u];
         r->boss_flag      = buf[o + 298u];
+        for (int g = 0; g < 9; ++g) {
+            for (int s = 0; s < 5; ++s) {
+                size_t ao = o + 302u + (size_t)(g * 5 + s) * 4u;
+                r->anim_states[g][s].n_joints = rd_s16_le(buf + ao + 0u);
+                r->anim_states[g][s].offset   = rd_s16_le(buf + ao + 2u);
+            }
+        }
+    }
+
+    /* 2a. N_robot_joints + Robot_joints[600] immediately after Robot_info[30] (0x0cf20) */
+    {
+        uint32_t nj = rd_u32_le(buf + 0x0cf20u);
+        if (nj > 600u) nj = 600u;
+        if (nj > D64_MAX_ROBOT_JOINTS) nj = D64_MAX_ROBOT_JOINTS;
+        out->njoints = nj;
+        for (uint32_t j = 0u; j < nj; ++j) {
+            size_t jo = 0x0cf24u + (size_t)j * 8u;
+            out->joints[j].jointnum = rd_s16_le(buf + jo + 0u);
+            out->joints[j].p        = rd_s16_le(buf + jo + 2u);
+            out->joints[j].b        = rd_s16_le(buf + jo + 4u);
+            out->joints[j].h        = rd_s16_le(buf + jo + 6u);
+        }
     }
 
     /* 2b. Num_weapons + Weapon_info[30] at 0x0e1e4 (stride 115 B) */
@@ -1387,6 +1409,13 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
         r->smart_blobs  = p[282u];
         r->energy_blobs = p[283u];
         r->thief        = p[284u];
+        for (int g = 0; g < 9; ++g) {
+            for (int s = 0; s < 5; ++s) {
+                size_t ao = 296u + (size_t)(g * 5 + s) * 4u;
+                r->anim_states[g][s].n_joints = rd_s16_le(p + ao + 0u);
+                r->anim_states[g][s].offset   = rd_s16_le(p + ao + 2u);
+            }
+        }
         pos += 480u;
     }
 
@@ -1396,6 +1425,17 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
     pos += 4u;
     if ((size_t)n_joints * 8u > len - pos)
         return -1;
+    {
+        uint32_t keep = (n_joints <= D64_MAX_ROBOT_JOINTS) ? n_joints : D64_MAX_ROBOT_JOINTS;
+        out->njoints = keep;
+        for (uint32_t j = 0u; j < keep; ++j) {
+            size_t jo = pos + (size_t)j * 8u;
+            out->joints[j].jointnum = rd_s16_le(buf + jo + 0u);
+            out->joints[j].p        = rd_s16_le(buf + jo + 2u);
+            out->joints[j].b        = rd_s16_le(buf + jo + 4u);
+            out->joints[j].h        = rd_s16_le(buf + jo + 6u);
+        }
+    }
     pos += (size_t)n_joints * 8u;
 
     /* 9. Weapons: n_weapons, d2_weapon_info[] (125 B each on v3) */

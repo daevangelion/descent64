@@ -1228,6 +1228,10 @@ static void init_robot_from_def(d64_robot_t *r, uint8_t ent_type, uint8_t type_i
     r->path_seg      = 0xffffu;
     r->evade_dir     = (idx & 1u) ? 1 : -1;
     r->evade_timer   = (uint8_t)(30u + (idx & 15u));
+    r->anim_state    = D64_AS_REST;
+    r->anim_prev     = D64_AS_REST;
+    r->anim_t        = 255u;
+    r->anim_hold     = 0u;
 
     if (ent_type == D64_ENT_REACTOR) {
         r->hp          = (int16_t)(180 + gs->difficulty * 40);
@@ -3675,6 +3679,17 @@ static void boss_gate_helper(const d64_level_view_t *lvl, const d64_robot_t *bos
 static void apply_splash_ex(const d64_level_view_t *lvl, uint8_t owner, uint8_t src_rob_type,
                             d64_vec3 center, uint16_t seg, int32_t radius, int16_t max_dmg);
 
+static void robot_set_anim(d64_robot_t *r, uint8_t st, uint8_t hold)
+{
+    if (r->anim_state != st) {
+        r->anim_prev  = r->anim_state;
+        r->anim_state = st;
+        r->anim_t     = 0u;
+    }
+    if (hold > r->anim_hold)
+        r->anim_hold = hold;
+}
+
 static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
                             uint8_t attacker, int16_t dmg, int is_matter)
 {
@@ -3687,8 +3702,11 @@ static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
     att_seg = (attacker < gs->player_count) ? gs->players[attacker].seg : bot->seg;
     bot->hp = (int16_t)(bot->hp - dmg);
     bot->flash_ticks = bot->is_boss ? 60u : 18u;
-    if (bot->hp > 0)
+    if (bot->hp > 0) {
         emit_sfx(D64_SFX_HIT, attacker, bot->pos);
+        if (bot->ent_type != D64_ENT_REACTOR)
+            robot_set_anim(bot, D64_AS_FLINCH, 7u);
+    }
 
     /* Taking damage immediately maximizes awareness and alerts siblings within <= 2 open-portal hops. */
     if (bot->ent_type != D64_ENT_REACTOR) {
@@ -4440,6 +4458,8 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
     spawn_fx_ex(muzzle, r->seg, 4u, 3u, D64_SPR_MUZZLE, D64_FX_TRANSLUCENT);
     if (r->flash_ticks < 18u)
         r->flash_ticks = 18u;
+    if (r->attack_type == 0u)
+        robot_set_anim(r, D64_AS_FIRE, 4u);
     if (is_mine) {
         emit_sfx(D64_SFX_PROX, SHOT_OWNER_ROBOT, muzzle);
     } else if (kind == D64_SHOT_GAUSS) {
@@ -5229,6 +5249,33 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
 
         if (r->still_guard)
             des_vel = (d64_vec3){ 0, 0, 0 };
+
+        /* Advance articulated submodel joint pose state machine. */
+        {
+            uint32_t step = (r->attack_type == 1u || r->anim_state == D64_AS_FLINCH ||
+                             r->anim_state == D64_AS_RECOIL) ? 28u : 16u;
+            if ((uint32_t)r->anim_t + step >= 255u)
+                r->anim_t = 255u;
+            else
+                r->anim_t = (uint8_t)(r->anim_t + step);
+
+            if (r->anim_hold > 0u) {
+                r->anim_hold--;
+            } else if (r->ai_state == D64_AI_STILL) {
+                robot_set_anim(r, D64_AS_REST, 0u);
+            } else if (r->attack_type == 1u) {
+                if (best_p >= 0 && best_d2 <= 96 * 96) {
+                    if (r->anim_t == 255u)
+                        robot_set_anim(r, (r->anim_state == D64_AS_FIRE) ? D64_AS_RECOIL : D64_AS_FIRE, 2u);
+                } else {
+                    robot_set_anim(r, D64_AS_ALERT, 0u);
+                }
+            } else if (r->anim_state == D64_AS_FIRE) {
+                robot_set_anim(r, D64_AS_RECOIL, 6u);
+            } else if (r->anim_state != D64_AS_ALERT) {
+                robot_set_anim(r, D64_AS_ALERT, 0u);
+            }
+        }
 
         if (step_robot_motion(lvl, r, des_vel)) {
             r->evade_dir   = (int8_t)-r->evade_dir;

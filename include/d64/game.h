@@ -102,6 +102,15 @@ enum {
     D64_AI_DEAD   = 5u
 };
 
+/* Robot articulated submodel animation states. */
+enum {
+    D64_AS_REST   = 0u,
+    D64_AS_ALERT  = 1u,
+    D64_AS_FIRE   = 2u,
+    D64_AS_RECOIL = 3u,
+    D64_AS_FLINCH = 4u
+};
+
 /* Authentic 4-stage Descent 1 exit tunnel & planet surface escape sequence. */
 enum {
     D64_EXIT_NONE       = 0u,
@@ -253,6 +262,10 @@ typedef struct {
     uint8_t  weapon_toggle;  /* dual-weapon alternating index */
     uint8_t  energy_blobs;   /* D2 boss energy_blobs burst count */
     uint8_t  badass;         /* D2 death explosion radius/damage scale (0 = none) */
+    uint8_t  anim_state;     /* D64_AS_* current target pose */
+    uint8_t  anim_prev;      /* D64_AS_* previous pose */
+    uint8_t  anim_t;         /* 0..255 interpolation fraction */
+    uint8_t  anim_hold;      /* ticks remaining to hold current pose */
     uint16_t guide_goal_seg; /* Guide-Bot current BFS target segment */
 } d64_robot_t;
 

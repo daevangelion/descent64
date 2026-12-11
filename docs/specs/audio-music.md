@@ -84,3 +84,22 @@ All 12 Demo `.HMP` songs are cooked offline with General MIDI instruments into `
 
 - `libn64midi`'s B64A 4-bit ADPCM decode & stereo mixer (`n64midi_mix_exec`) is bit-exact between host C99 and N64 RSP (`rsp_n64midi.S`).
 - Every gameplay SFX emission also invokes `g_d64_qw_capture->snd_play(sfx_id, owner, x, y, z, vol)` when an online QuakeWorld server capture hook is attached.
+
+
+## General MIDI 1 / SoundFont 2.01 Playback Parity (`libn64midi` & Cookers)
+
+- **Exact Centibel Attenuation Law**:
+  - Centibels (`1 dB = 10 cB`) attenuate amplitude by `10^(-cB / 200) = 2^(-cB / 60.206)` (`60.206 cB` per amplitude octave, fixed-point multiplier `1089 / 65536` per cB — never `109 / 65536`!).
+  - Calibrate mixer output scaling (`gain` shift in `midi.c`) so typical GM polyphony matches TiMidity++/FluidSynth RMS with generous headroom below full-scale `±32767`.
+- **Voice Allocation & Release Lifecycle**:
+  - Terminate released or full-decay voices once envelope attenuation reaches `600 cB` (`-60 dB`, `< 0.1%` amplitude, inaudible at 11,025 Hz 4-bit ADPCM) instead of holding silent ghosts to `960 cB` for 3–9 seconds.
+  - On re-triggered note-on for the same `(chan, key)`: immediately silence any already-released duplicate voice on that `(chan, key)` before releasing any held voice so rapid double-hits never leak duplicate voices.
+  - When voice stealing is needed, prefer stealing the **quietest** released voice (highest current total `cB`, tie-broken by oldest `age`), then quietest held voice.
+- **Linear Interpolation Resampling**:
+  - `n64midi_mix_exec()` performs 2-tap linear interpolation between `gather[idx]` and `gather[idx + 1]` using the 8-bit fractional phase `(frac >> 8) & 0xFF`, with `plan_op()` requesting `+2` lookahead samples and clamping the final sample safely at end-of-stream.
+- **SoundFont 2.01 Sample Cooking (`cook.py`, `sf2.py`, `bake_gmbk.py`, `d64_midi_cook.c`)**:
+  - Treat SF2 signed generators (`modEnvToPitch` gen 7, `modEnvToFilterFc` gen 11, `modLfoToPitch` gen 5, `vibLfoToPitch` gen 6, `modLfoToFilterFc` gen 10, `keynumToVolEnvHold` gen 39, `keynumToVolEnvDecay` gen 40) as signed `int16_t`.
+  - **Playback-rate compensated sample rate**: When a region is pitched *down* (`lo_c < 0`, e.g., hi-hats/cymbals with `key < root`), allow the cooked sample rate to rise up to `min(src_rate, level_rate / 2^(lo_c/1200), level_rate * 2.0)` (still obeying `STEP_LIMIT`) so playback bandwidth stays at full `11,025 Hz` Nyquist instead of double-lowpassing down to `5–6 kHz`.
+  - **Offline `initialFilterFc` low-pass baking**: When SF2 `initialFilterFc` (gen 8) is below `12000` cents, apply an offline 2-pole Butterworth low-pass filter at effective cutoff `fc_eff = fc + 0.35 * max(0, modEnvToFilterFc)` (converted via `8.176 * 2^(cents/1200)` Hz) before resampling/ADPCM encoding so synth basses and warm pads match FluidSynth/TiMidity timbre without runtime filter CPU cost.
+  - **Offline percussive `modEnvToPitch` baking**: For percussive/decaying regions (`sustainVolEnv >= 900` or unlooped) with `|modEnvToPitch| >= 100` cents (such as GM `prog=118` Synth Drum), bake the pitch-envelope sweep into the resampled waveform at cook time so synth toms sweep pitch authentically.
+  - **D2 Large-SMF CC Thinning**: In both `cook.py` and `d64_midi_cook.c`, begin progressive CC/pitch-bend thinning whenever the stripped SMF exceeds `row_bytes - 28672` (reserving at least `28 KiB` for high-rate 11,025 Hz instrument samples inside the 96 KiB row!).

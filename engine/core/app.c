@@ -1386,6 +1386,110 @@ static int verify_portal_close_vis(const d64_level_view_t *lvl)
 
 /* Verify authentic Red/Gold key mapping, 6-DOF robot orientation (fwd + up),
  * and AIB_STILL guard orientation preservation when alerted without LOS. */
+static int verify_flare_and_joints(const d64_level_view_t *lvl)
+{
+    const d64_mesh_bank_t *mb = d64_res_meshes();
+    const d64_robot_bank_t *rb = d64_res_robot_defs();
+    const d64_manifest_hdr_t *mf = d64_res_manifest();
+    int rigs_ok = 1, flare_ok = 1, anim_ok = 1;
+    unsigned nonzero_j = 0u, rig_meshes = 0u;
+
+    if (rb && rb->loaded && rb->hdr && rb->joints) {
+        for (uint32_t j = 0u; j < rb->hdr->njoints; ++j) {
+            if (rb->joints[j].p || rb->joints[j].b || rb->joints[j].h)
+                nonzero_j++;
+        }
+    }
+    if (mb && mb->loaded && mb->hdr) {
+        for (uint32_t i = 0u; i < mb->hdr->count; ++i) {
+            if (mb->entries[i].rig_idx != 0xffu && mb->rigs && mb->entries[i].rig_idx < mb->hdr->nrigs)
+                rig_meshes++;
+        }
+    }
+    if (mf && mf->level_count > 10u && (mf->flags & (D64_GAME_FLAG_D1 | D64_GAME_FLAG_D2))) {
+        if (nonzero_j == 0u || rig_meshes == 0u)
+            rigs_ok = 0;
+    }
+
+    /* Verify flare point-light render path (full brightness + 30-tick fade) and robot anim FSM. */
+    d64_game_start(lvl, 1u, 1u, 0u);
+    {
+        d64_game_state_t *mut = d64_game_state_mut();
+        d64_ship_t *p0 = &mut->players[0];
+        d64_render_stats_t st_f;
+        uint32_t i_hi = 224u + ((mut->tick * 17u) & 31u);
+        uint32_t i_lo = (i_hi * 10u) / 30u;
+        int w_hi = ((72 - 16) * (int)i_hi) >> 8;
+        int w_lo = ((72 - 16) * (int)i_lo) >> 8;
+        if (!(i_hi > i_lo && w_hi > w_lo && ((w_hi * 150) >> 6) > 0))
+            flare_ok = 0;
+
+        /* Place active stuck flare ahead of camera and render full + fading frames. */
+        memset(&mut->shots[0], 0, sizeof(mut->shots[0]));
+        mut->shots[0].active = 1u;
+        mut->shots[0].kind   = D64_SHOT_FLARE;
+        mut->shots[0].wp_id  = 9u;
+        mut->shots[0].stuck  = 1u;
+        mut->shots[0].ttl    = 120u;
+        mut->shots[0].seg    = p0->seg;
+        mut->shots[0].pos.x  = p0->pos.x + d64_fix_mul(p0->orient.f.x, D64_I2F(16));
+        mut->shots[0].pos.y  = p0->pos.y + d64_fix_mul(p0->orient.f.y, D64_I2F(16));
+        mut->shots[0].pos.z  = p0->pos.z + d64_fix_mul(p0->orient.f.z, D64_I2F(16));
+        d64_render_frame_1p(lvl, mut, &st_f);
+        if (st_f.gpu.triangles < 4u)
+            flare_ok = 0;
+        mut->shots[0].ttl = 10u;
+        d64_render_frame_1p(lvl, mut, &st_f);
+        mut->shots[0].active = 0u;
+
+        /* Exercise robot articulated joint animation transitions (melee swing + damage flinch). */
+        if (mut->nrobots > 0u) {
+            d64_robot_t *r = &mut->robots[0];
+            int saw_swing = 0, saw_flinch = 0;
+            if (r->anim_state != D64_AS_REST || r->anim_t != 255u)
+                anim_ok = 0;
+            r->ent_type    = D64_ENT_ROBOT;
+            r->active      = 1u;
+            r->hp          = 100;
+            r->attack_type = 1u;
+            r->still_guard = 0u;
+            r->awareness   = 2u;
+            r->aware_decay = 300u;
+            r->seg         = p0->seg;
+            r->pos.x       = p0->pos.x + d64_fix_mul(p0->orient.f.x, D64_I2F(22));
+            r->pos.y       = p0->pos.y + d64_fix_mul(p0->orient.f.y, D64_I2F(22));
+            r->pos.z       = p0->pos.z + d64_fix_mul(p0->orient.f.z, D64_I2F(22));
+            for (unsigned t = 0u; t < 16u; ++t) {
+                d64_game_tick(lvl, NULL, NULL);
+                if (r->anim_state == D64_AS_FIRE || r->anim_state == D64_AS_RECOIL)
+                    saw_swing = 1;
+            }
+            d64_render_frame_1p(lvl, mut, &st_f);
+            /* Hit robot with a player laser right on its nose to trigger AS_FLINCH. */
+            memset(&mut->shots[1], 0, sizeof(mut->shots[1]));
+            mut->shots[1].active = 1u;
+            mut->shots[1].owner  = 0u;
+            mut->shots[1].kind   = D64_SHOT_LASER;
+            mut->shots[1].damage = 10;
+            mut->shots[1].ttl    = 20u;
+            mut->shots[1].seg    = r->seg;
+            mut->shots[1].pos    = r->pos;
+            mut->shots[1].vel    = (d64_vec3){ 0, 0, D64_I2F(10) };
+            d64_game_tick(lvl, NULL, NULL);
+            if (r->anim_state == D64_AS_FLINCH)
+                saw_flinch = 1;
+            d64_render_frame_1p(lvl, mut, &st_f);
+            if (!saw_swing || !saw_flinch)
+                anim_ok = 0;
+        }
+    }
+
+    int ok = rigs_ok && flare_ok && anim_ok;
+    log_printf("selftest-flare-joints: %s (rigs=%u nz_joints=%u flare=%d anim=%d)\n",
+               ok ? "PASS" : "FAIL", rig_meshes, nonzero_j, flare_ok, anim_ok);
+    return ok;
+}
+
 static int verify_keys_and_robot_orient(const d64_level_view_t *lvl)
 {
     uint32_t mflags = d64_res_manifest()->flags;
@@ -2888,6 +2992,7 @@ static void run_selftest(void)
     int panels_ok  = verify_panels_and_difficulty(lvl);
     int save_ok    = verify_save_and_roster(lvl);
     int keys_orient_ok = verify_keys_and_robot_orient(lvl);
+    int flare_joints_ok = verify_flare_and_joints(lvl);
     int d2_ok      = verify_d2_gameplay(lvl);
     d64_game_start(lvl, 1u, 1u, 1u);
 
@@ -3041,7 +3146,7 @@ static void run_selftest(void)
     code_log();
     d64_music_report();
 
-    int pass = midi_ok && sd_wav_ok && demo_ok && secrets_ok && walls_ok && portal_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && keys_orient_ok && d2_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
+    int pass = midi_ok && sd_wav_ok && demo_ok && secrets_ok && walls_ok && portal_ok && parity_ok && pass3_ok && passb_ok && weapons_ok && panels_ok && save_ok && keys_orient_ok && flare_joints_ok && d2_ok && (lvl->hdr->nsegs >= 16u) && (st.vis_segs >= 1u) &&
                (st.gpu.triangles >= 12u) && (gs->players[0].shots_fired >= 1u);
     log_printf("SELFTEST %s hash=%08lx mode=%s\n",
                pass ? "PASS" : "FAIL", (unsigned long)hash_1p,

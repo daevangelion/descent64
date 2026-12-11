@@ -47,6 +47,7 @@ typedef struct {
     const d64_mesh_part_meta_t *part_meta;
     const d64_gpu_vtx_t        *verts;
     const uint8_t              *indices;
+    const d64_mesh_rig_t       *rigs;
     int                         loaded;
 } d64_mesh_bank_t;
 
@@ -66,9 +67,10 @@ typedef struct {
 } d64_sprite_bank_t;
 
 typedef struct {
-    const d64_rob_hdr_t *hdr;
-    const d64_rob_def_t *defs;
-    int                  loaded;
+    const d64_rob_hdr_t   *hdr;
+    const d64_rob_def_t   *defs;
+    const d64_rob_joint_t *joints;
+    int                    loaded;
 } d64_robot_bank_t;
 
 typedef struct {
