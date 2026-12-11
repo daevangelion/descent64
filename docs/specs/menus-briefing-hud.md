@@ -156,3 +156,43 @@ The entire frontend lives in a 12 KiB (3-page) `tlbcode` unit (`engine/ui/front.
   - Persisted in the 1 KiB double-buffered SRAM Pilot Roster (`dst[7]` bit 7 = `1` when `POINT`, `0` when `BILINEAR`) so existing SRAM saves without bit 7 set automatically default to `BILINEAR` without breaking compatibility.
   - Applied immediately on boot after `d64_save_init()` and on every option change via `d64_gpu_set_filter(g_d64_opts.tex_filter)`.
 
+## N64 Hardware Rendering Options (Wave 1)
+
+All N64 hardware rendering & display features are runtime-configurable via `g_d64_opts` (`d64_options_t`), persisted backward-compatibly in SRAM Pilot Roster header bytes `dst[12..21]` (`dst[12] == 0xA5u` signals extended options present; legacy saves with `dst[12] == 0` load safe defaults), and accessible from a dedicated **`VIDEO / RENDER`** sub-screen in both the Front-End Options menu and the In-Game Pause menu:
+
+1. **Display Modes (`display_mode`, `SYS_DISPLAY_MODES = 4u` on 8 MiB Expansion Pak)**:
+   - `0`: `320X240` (`DEPTH_16_BPP`, default)
+   - `1`: `640X240` (`DEPTH_16_BPP`, Pak only)
+   - `2`: `640X400` (`DEPTH_16_BPP`, interlaced, Pak only)
+   - `3`: `320X240 32B` (`DEPTH_32_BPP`, `307,200 B <= 512 KiB D64_PAK_FB_STRIDE`, zero reallocation, Pak only)
+   - Stock 4 MiB remains `320X240 (4MB)` (`16-bit`, `2` buffers).
+2. **VI Output Filter (`g_d64_opts.vi_filter`, `0..2`, default `0`)**:
+   - `0`: `OFF` (`FILTERS_DISABLED`)
+   - `1`: `DEDITHER` (`FILTERS_DEDITHER`)
+   - `2`: `AA+DEDITHER` (`FILTERS_RESAMPLE_ANTIALIAS_DEDITHER`)
+   - Applied via `sys_display_set_filter(unsigned vi_filter)` using `display_change()` on **both** stock 4 MiB (`2` buffers, `320×240`, `DEPTH_16_BPP`) and 8 MiB Pak (`3` buffers, current resolution & bit depth) with zero surface reallocation (`post_boot_allocations=0`).
+3. **RDP Color Dithering (`g_d64_opts.rdp_dither`, `0..2`, default `0`)**:
+   - `0`: `OFF` (`DITHER_NONE_NONE`)
+   - `1`: `BAYER` (`DITHER_BAYER_INVBAYER`)
+   - `2`: `MAGIC` (`DITHER_SQUARE_INVSQUARE`)
+   - Applied via `d64_gpu_set_dither(unsigned mode)` in `set_3d_mode()` (invalidating `gpu.mode = -1` on change).
+4. **RDP Edge Anti-Aliasing (`g_d64_opts.rdp_aa`, `0..1`, default `0`)**:
+   - `0`: `OFF` (`AA_NONE`)
+   - `1`: `REDUCED` (`AA_REDUCED`)
+   - Applied via `d64_gpu_set_aa(int enabled)` in `set_3d_mode()`.
+5. **Hardware RSP+RDP Depth Fog (`g_d64_opts.fog_on`, `0..1`, default `0`)**:
+   - `d64_gpu_set_fog(int enabled)` toggles N64 hardware depth fog.
+   - In `rsp_d3gpu.S`, reuse the two unused `SET_VIEW` state halfwords `SS2GPU_ST_CENTER.e2` (`fog_near` in clip-shifted world units) and `SS2GPU_ST_CENTER.e3` (`fog_scale`). When fog is enabled (`fog_scale > 0`), `push_material_rsp_state()` clears `SS2GPU_ST_AFORCE` (`0x0000`) so `ss2_vtx_loop` computes per-vertex fog alpha `clamp((w_i - fog_near) * fog_scale, 0, 255)` into lanes 3 & 7 of `vT0` (written to `SLOT_RGBA+3` and linearly interpolated by `SS2_ClipIntersect`). When fog is off (`fog_scale == 0`), `SS2GPU_ST_AFORCE` remains `0x7f80` (forcing alpha `255`, exact legacy behavior).
+   - In `plat/n64/gpu/gpu.c` `set_3d_mode()`: for opaque 3D passes (`!(flags & D64_GPU_TRANSLUCENT)`), when `gpu.fog_on` is set, enable `rdpq_mode_fog(RDPQ_FOG_STANDARD)` and set `rdpq_set_fog_color(RGBA32(4, 6, 10, 255))` (deep dark mine atmosphere); disable fog (`rdpq_mode_fog(0)`) on translucent passes (`D64_GPU_TRANSLUCENT`) so `FOG_COLOR.a` remains free for `gpu.xlu_alpha`. Also disable fog during exterior planet exit rendering (`render_exterior_scene`) so stars/Earth/terrain remain crystal clear.
+6. **16:9 Anamorphic Widescreen (`g_d64_opts.widescreen`, `0..1`, default `0`)**:
+   - `0`: `4:3` (standard `213 / 160` horizontal projection)
+   - `1`: `16:9` (scales `focal_x` by `3 / 4` inside `d64_compute_view_focal()` so horizontal FOV widens cleanly for 16:9 displays without vertical squashing).
+7. **Hardware Z-Decal Flag (`D64_GPU_DECAL = 16` in `include/d64/gpu.h`)**:
+   - `plat/n64/gpu/gpu.c` recognizes `D64_GPU_DECAL` in `MODE_FLAGS`: selects `rdpq_mode_zmode(ZMODE_DECAL)` with `rdpq_mode_zbuf(true, false)` (depth-tested, no Z-write, zero Z-fighting on coplanar walls).
+8. **Wave 2 Option Fields Reserved & Persisted Now (`g_d64_opts`)**:
+   - `uint8_t decals_on;` (default `1u`: `ON` / `OFF`)
+   - `uint8_t emissive_on;` (default `1u`: `ON` / `OFF`)
+   - `uint8_t pip_mode;` (default `1u`: `0 = OFF`, `1 = GUIDED`, `2 = REAR+GUIDED`)
+   - All 10 video/render toggles are exposed in the **`VIDEO / RENDER`** sub-screen (both Front-End and Pause Menu) and persisted in SRAM `dst[12..21]`.
+
+

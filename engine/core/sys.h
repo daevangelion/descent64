@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "d64/game.h"
 
-#define SYS_DISPLAY_MODES 3u /* 0=320x240, 1=640x240 (Pak), 2=640x400i (Pak) */
+#define SYS_DISPLAY_MODES 4u /* 0=320x240, 1=640x240 (Pak), 2=640x400i (Pak), 3=320x240 32B (Pak) */
 
 void sys_memory_boot(void);
 void sys_memory_boot_pak(void);
@@ -32,7 +32,9 @@ unsigned sys_display_modes(void);
 unsigned sys_display_mode(void);
 uint16_t sys_display_width(void);
 uint16_t sys_display_height(void);
-void sys_display_set(unsigned mode); /* lives in `front` code unit on cart */
+void sys_display_set(unsigned mode);
+void sys_display_set_filter(unsigned vi_filter);
+unsigned sys_display_filter(void);
 
 int sys_shot(const char *name);
 void sys_quit(int code) __attribute__((noreturn));

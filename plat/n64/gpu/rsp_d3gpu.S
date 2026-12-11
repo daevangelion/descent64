@@ -373,13 +373,20 @@ ss2_vtx_loop:
     vch vSCR, vCI, vCI.h2;                      sdv vCI.e0, SLOT_CLIPI,s2
     vcl vSCR, vCF, vCF.h2;                      sdv vCI.e4, SLOT_CLIPI,s5
     cfc2 t0, COP2_CTRL_VCC
-    vor vT0, vT0, vRI;                          sdv vCF.e0, SLOT_CLIPF,s2
-    vsubc vSCR, vCF, vNFF;                      sdv vCF.e4, SLOT_CLIPF,s5
-    vlt vSCR, vCI, vNFI
+    vsubc vSCR, vCF, vNFF;                      sdv vCF.e0, SLOT_CLIPF,s2
+    vlt vSCR, vCI, vNFI;                        sdv vCF.e4, SLOT_CLIPF,s5
     cfc2 t1, COP2_CTRL_VCC
-    # Vertex colour; opaque alpha is forced by AFORCE.
-    vmulf vT0, vT0, vRF
-    li t5, 0x33
+    # Depth fog alpha (lanes 3, 7): 0x7fff - sat_s16(max(w_i - fog_near, 0) * fog_scale).
+    # vSCALE.e3 = fog_near, vCENTER.e3 = fog_scale (0 when off -> alpha 255).
+    vsub vSCR, vCI, vSCALE.e3
+    vge vSCR, vSCR, vzero
+    vmudh vSCR, vSCR, vCENTER.e3
+    vxor vSCR, vSCR, vGUARD.e3
+    vmov vT0.e3, vSCR.e2
+    vmov vT0.e7, vSCR.e6
+    vor vT0, vT0, vRI
+    # Vertex colour; opaque alpha is forced by AFORCE when fog is off.
+    vmulf vT0, vT0, vRF;                        li t5, 0x33
     # The reciprocal (see SS2_ProjectPair; the error term is in vT1:vT2
     # here). Beside it, the flags: six bits a vertex, 0 and 1 from the low
     # test bits, 2 near, 3 far, 4 and 5 from the high test bits. The reject

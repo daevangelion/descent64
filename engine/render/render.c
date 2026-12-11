@@ -17,10 +17,21 @@ d64_render_stats_t g_split_stats;
 static d64_vis_set_t s_vis;
 static uint8_t s_seg_vis_flags[D64_MAX_SEGS];
 static uint8_t s_interp_q8;
+static uint8_t s_pip_pass;
 
 void d64_render_set_interp(uint8_t q8)
 {
     s_interp_q8 = q8;
+}
+
+void d64_render_set_pip_pass(int is_pip)
+{
+    s_pip_pass = is_pip ? 1u : 0u;
+}
+
+int d64_render_is_pip_pass(void)
+{
+    return (int)s_pip_pass;
 }
 
 static d64_vec3 interp_vel_pos(d64_vec3 pos, d64_vec3 vel)
@@ -48,6 +59,13 @@ static const d64_gpu_vtx_t s_sky_verts[4] __attribute__((aligned(16))) = {
     {  256,  256, 0, 0, 1008,    0, 0xffffu, 0xffffu },
     {  256, -256, 0, 0, 1008, 1008, 0xffffu, 0xffffu },
     { -256, -256, 0, 0,    0, 1008, 0xffffu, 0xffffu }
+};
+/* Charcoal-tinted quad (+/-48 Q13.3 = +/-6.0 world units) for wall blast scorch decals. */
+static const d64_gpu_vtx_t s_decal_verts[4] __attribute__((aligned(16))) = {
+    { -48,  48, 0, 0,   0,   0, 0x1816u, 0x14ffu },
+    {  48,  48, 0, 0, 992,   0, 0x1816u, 0x14ffu },
+    {  48, -48, 0, 0, 992, 992, 0x1816u, 0x14ffu },
+    { -48, -48, 0, 0,   0, 992, 0x1816u, 0x14ffu }
 };
 static const d64_gpu_part_t s_bboard_parts[1] __attribute__((aligned(16))) = {
     { 0u, 4u, 0u, 2u }
@@ -424,6 +442,10 @@ static void render_exterior_scene(const d64_level_view_t *lvl, const d64_game_st
     const d64_sprite_bank_t *sb = d64_res_sprites();
     d64_mat3 surf_rot, ex_rot;
     d64_vec3 ex_pt, gnd_pt, sat_dir;
+    int prev_fog = g_d64_opts.fog_on ? 1 : 0;
+
+    if (prev_fog)
+        d64_gpu_set_fog(0);
 
     if (vis_out)
         memset(vis_out, 0, sizeof(*vis_out));
@@ -571,6 +593,9 @@ static void render_exterior_scene(const d64_level_view_t *lvl, const d64_game_st
         if (rad < 20) rad = 20;
         draw_large_billboard(&emat, cam, gs->exit_expl_pos, rad);
     }
+
+    if (prev_fog)
+        d64_gpu_set_fog(1);
 }
 
 #define D64_MAX_DYN_LIGHTS 8u
@@ -704,49 +729,18 @@ void d64_compute_view_focal(const d64_gpu_viewport_t *vp, int full_w, int full_h
             fx = (d64_fix)(((int64_t)fy * rhs) / lhs);
         }
     }
+    if (g_d64_opts.widescreen != 0u)
+        fx = (d64_fix)(((int64_t)fx * 3) / 4);
     if (out_fx) *out_fx = fx;
     if (out_fy) *out_fy = fy;
 }
 
-void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
-                     unsigned player_idx, const d64_gpu_viewport_t *vp,
-                     d64_vis_set_t *vis_out)
+static void render_world_internal(const d64_level_view_t *lvl, const d64_game_state_t *gs,
+                                  const d64_ship_t *cam, int skip_player_idx,
+                                  const d64_gpu_viewport_t *vp, d64_vis_set_t *vis_out)
 {
-    if (!lvl || !lvl->loaded || !gs || player_idx >= gs->player_count)
-        return;
-    const d64_ship_t *cam = &gs->players[player_idx];
     const d64_mesh_bank_t *mb = d64_res_meshes();
     const d64_sprite_bank_t *sb = d64_res_sprites();
-    d64_ship_t exit_cam_ship;
-    d64_ship_t shaken_cam;
-
-    if (gs->exit_seq_active && gs->exit_stage >= D64_EXIT_LOOKBACK) {
-        memset(&exit_cam_ship, 0, sizeof(exit_cam_ship));
-        exit_cam_ship.pos    = gs->exit_cam_pos;
-        exit_cam_ship.orient = gs->exit_cam_orient;
-        exit_cam_ship.seg    = gs->exit_cam_seg;
-        exit_cam_ship.alive  = 1u;
-        cam = &exit_cam_ship;
-    }
-
-    if (gs->shake_ticks > 0u) {
-        uint32_t rng = gs->tick * 1103515245u + 12345u;
-        d64_fix amp = (gs->shake_ticks > 15u) ? 49152 : 24576;
-        d64_fix ox = (rng & (1u << 16)) ? amp : -amp;
-        d64_fix oy = (rng & (1u << 17)) ? amp : -amp;
-        shaken_cam = *cam;
-        shaken_cam.pos.x += d64_fix_mul(cam->orient.r.x, ox) + d64_fix_mul(cam->orient.u.x, oy);
-        shaken_cam.pos.y += d64_fix_mul(cam->orient.r.y, ox) + d64_fix_mul(cam->orient.u.y, oy);
-        shaken_cam.pos.z += d64_fix_mul(cam->orient.r.z, ox) + d64_fix_mul(cam->orient.u.z, oy);
-        cam = &shaken_cam;
-    }
-
-    /* Stages 3 & 4: Planet Surface Exterior Scene (stars, Earth/Sun, 16x16 terrain, exit POF, ship). */
-    if (gs->exit_seq_active &&
-        (gs->exit_stage == D64_EXIT_OUTSIDE || gs->exit_stage == D64_EXIT_STOPPED)) {
-        render_exterior_scene(lvl, gs, cam, vp, vis_out);
-        return;
-    }
 
     d64_portal_walk(lvl, gs, cam, vp, &s_vis);
     if (vis_out)
@@ -777,6 +771,7 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
     uint32_t tick_q8 = (gs->tick << 8) + (uint32_t)s_interp_q8;
     d64_dyn_light_t lights[D64_MAX_DYN_LIGHTS];
     unsigned nlights = 0u;
+    if (!s_pip_pass)
     for (unsigned i = 0u; i < D64_MAX_SHOTS && nlights < D64_MAX_DYN_LIGHTS; ++i) {
         const d64_shot_t *sh = &gs->shots[i];
         uint32_t intens;
@@ -798,6 +793,7 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
         lights[nlights].radius = 72u;
         nlights++;
     }
+    if (!s_pip_pass)
     for (unsigned i = 0u; i < D64_MAX_FX && nlights < D64_MAX_DYN_LIGHTS; ++i) {
         const d64_fx_t *fx = &gs->fx[i];
         uint32_t max_t, fade;
@@ -816,6 +812,7 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
         lights[nlights].radius = 84u;
         nlights++;
     }
+    if (!s_pip_pass)
     for (int pass = 0; pass < 2 && nlights < D64_MAX_DYN_LIGHTS; ++pass) {
         for (unsigned i = 0u; i < D64_MAX_SHOTS && nlights < D64_MAX_DYN_LIGHTS; ++i) {
             const d64_shot_t *sh = &gs->shots[i];
@@ -902,8 +899,24 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
         }
     }
 
+    /* Collect intact visible lit panel batch indices for full-bright emissive boost. */
+    uint16_t lit_batches[64];
+    uint8_t n_lit_batches = 0u;
+    if (g_d64_opts.emissive_on && lvl->panels && lvl->hdr->npanels > 0u) {
+        uint16_t np = lvl->hdr->npanels > D64_MAX_PANELS ? D64_MAX_PANELS : lvl->hdr->npanels;
+        for (uint16_t pi = 0u; pi < np && n_lit_batches < 64u; ++pi) {
+            const d64_panel_t *pn = &lvl->panels[pi];
+            if ((pn->flags & D64_PANEL_FLAG_LIGHT) != 0u &&
+                pn->seg < lvl->hdr->nsegs && s_seg_vis_flags[pn->seg] &&
+                !d64_panel_is_broken(gs, pi)) {
+                lit_batches[n_lit_batches++] = pn->batch_idx;
+            }
+        }
+    }
+
     for (uint16_t mid = 0; mid < nmat; ++mid) {
         int16_t du = 0, dv = 0;
+        int mat_emissive = 0;
         if (!mat_used[mid])
             continue;
         d64_gpu_material_t mat;
@@ -914,6 +927,9 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                 du = (int16_t)((((int64_t)te->slide_u * (int64_t)tick_q8) >> 8) & 1023);
             if (te->slide_v != 0)
                 dv = (int16_t)((((int64_t)te->slide_v * (int64_t)tick_q8) >> 8) & 1023);
+            if (g_d64_opts.emissive_on &&
+                (D64_TEX_MAT_FLAGS(te) & (D64_MAT_LAVA | D64_MAT_FORCEFIELD)) != 0u)
+                mat_emissive = 1;
         }
         d64_gpu_material(&mat);
         for (uint16_t vi = 0; vi < s_vis.count; ++vi) {
@@ -935,10 +951,27 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
             for (uint16_t bi = 0; bi < seg->batch_count; ++bi) {
                 uint16_t bidx = (uint16_t)(seg->batch_first + bi);
                 const d64_seg_batch_t *b = &lvl->batches[bidx];
+                int b_ld = light_delta;
                 if (resolve_batch_material(lvl, gs, bidx, b->material_id) != mid)
                     continue;
-                if (du != 0 || dv != 0 || light_delta != 0 || vis_light_mask[vi] != 0u)
-                    submit_modified_parts_lit(lvl, b->part_first, b->part_count, du, dv, light_delta,
+                if (g_d64_opts.emissive_on) {
+                    int is_em = mat_emissive;
+                    if (!is_em && n_lit_batches > 0u) {
+                        for (uint8_t li = 0u; li < n_lit_batches; ++li) {
+                            if (lit_batches[li] == bidx) {
+                                is_em = 1;
+                                break;
+                            }
+                        }
+                    }
+                    if (is_em) {
+                        if (b_ld < 0)
+                            b_ld = 0;
+                        b_ld += 40;
+                    }
+                }
+                if (du != 0 || dv != 0 || b_ld != 0 || vis_light_mask[vi] != 0u)
+                    submit_modified_parts_lit(lvl, b->part_first, b->part_count, du, dv, b_ld,
                                               lights, vis_light_mask[vi]);
                 else
                     d64_gpu_mesh(lvl->verts, &lvl->parts[b->part_first], b->part_count, lvl->indices);
@@ -989,7 +1022,7 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                 d64_gpu_material(&mat);
                 {
                     uint8_t dlm = 0u;
-                    int d_ld = is_ff ? 32 : 0;
+                    int d_ld = is_ff ? (g_d64_opts.emissive_on ? 40 : 0) : 0;
                     for (unsigned li = 0u; li < nlights; ++li) {
                         if (oct_dist_i((int)dr->center[0] - (int)lights[li].x,
                                        (int)dr->center[1] - (int)lights[li].y,
@@ -1020,6 +1053,86 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                                        (is_ff || is_clk) ? (uint8_t)D64_GPU_TRANSLUCENT : 0u);
                 d64_gpu_xform(&world_xf);
             }
+        }
+    }
+
+    /* Wall blast scorch decals in visible segments (N64 hardware ZMODE_DECAL). */
+    if (g_d64_opts.decals_on && !s_pip_pass) {
+        int has_vis_decal = 0;
+        for (unsigned i = 0u; i < D64_MAX_DECALS; ++i) {
+            const d64_decal_t *dc = &gs->decals[i];
+            if (dc->active && dc->ttl > 0u && dc->seg < lvl->hdr->nsegs && s_seg_vis_flags[dc->seg]) {
+                has_vis_decal = 1;
+                break;
+            }
+        }
+        if (has_vis_decal) {
+            d64_gpu_material_t dmat;
+            memset(&dmat, 0, sizeof(dmat));
+            if (sb && sb->loaded && sb->hdr && sb->hdr->nframes > 0u) {
+                unsigned dslot = (D64_SPR_EXP_BIG < sb->hdr->count) ? D64_SPR_EXP_BIG : D64_SPR_EXPLOSION;
+                if (dslot < sb->hdr->count) {
+                    uint32_t fi = (uint32_t)sb->slots[dslot].frame_first;
+                    if (fi < sb->hdr->nframes) {
+                        const d64_spr_entry_t *se = &sb->entries[fi];
+                        dmat.texels = sb->base + se->texel_off;
+                        dmat.tlut   = sb->base + se->tlut_off;
+                        dmat.width  = se->width;
+                        dmat.height = se->height;
+                        dmat.format = se->format;
+                        dmat.flags  = (uint8_t)(D64_GPU_DECAL | D64_GPU_TRANSLUCENT | D64_GPU_CUTOUT |
+                                                D64_GPU_TWO_SIDED | D64_GPU_CLAMP_S | D64_GPU_CLAMP_T);
+                        dmat.flat   = 0x1085u;
+                    }
+                }
+            }
+            if (!dmat.texels) {
+                dmat.format = D64_GPU_FLAT;
+                dmat.flags  = (uint8_t)(D64_GPU_DECAL | D64_GPU_TRANSLUCENT | D64_GPU_TWO_SIDED);
+                dmat.flat   = 0xffffu;
+            }
+            d64_gpu_material(&dmat);
+            for (unsigned i = 0u; i < D64_MAX_DECALS; ++i) {
+                const d64_decal_t *dc = &gs->decals[i];
+                d64_vec3 n_w, dpos;
+                d64_mat3 basis;
+                d64_gpu_xform_t dxf;
+                uint32_t rad, alpha;
+                d64_fix sc;
+                if (!dc->active || dc->ttl == 0u || dc->seg >= lvl->hdr->nsegs || !s_seg_vis_flags[dc->seg])
+                    continue;
+                alpha = dc->kind ? 168u : 120u;
+                if (dc->ttl < 60u)
+                    alpha = (alpha * (uint32_t)dc->ttl) / 60u;
+                if (alpha < 4u)
+                    continue;
+                n_w.x = (d64_fix)dc->normal[0] << 9;
+                n_w.y = (d64_fix)dc->normal[1] << 9;
+                n_w.z = (d64_fix)dc->normal[2] << 9;
+                if (n_w.x == 0 && n_w.y == 0 && n_w.z == 0)
+                    n_w.z = D64_FIX_ONE;
+                d64_mat3_from_fwd(&basis, n_w);
+                rad = dc->radius;
+                if (rad < 2u) rad = 2u;
+                if (rad > 6u) rad = 6u;
+                sc = (d64_fix)((rad * (uint32_t)D64_FIX_ONE) / 6u);
+                basis.r.x = d64_fix_mul(basis.r.x, sc);
+                basis.r.y = d64_fix_mul(basis.r.y, sc);
+                basis.r.z = d64_fix_mul(basis.r.z, sc);
+                basis.u.x = d64_fix_mul(basis.u.x, sc);
+                basis.u.y = d64_fix_mul(basis.u.y, sc);
+                basis.u.z = d64_fix_mul(basis.u.z, sc);
+                dpos.x = D64_I2F(dc->pos[0]) + (basis.f.x >> 2);
+                dpos.y = D64_I2F(dc->pos[1]) + (basis.f.y >> 2);
+                dpos.z = D64_I2F(dc->pos[2]) + (basis.f.z >> 2);
+                dxf.rot   = mat3_mul_cam(&cam->orient, &basis);
+                dxf.pos   = world_to_cam_pos(cam, dpos);
+                dxf.shift = 3;
+                d64_gpu_set_xlu_alpha((uint8_t)alpha);
+                d64_gpu_xform(&dxf);
+                d64_gpu_mesh(s_decal_verts, s_bboard_parts, 1u, s_bboard_idx);
+            }
+            d64_gpu_set_xlu_alpha(148u);
         }
     }
 
@@ -1156,6 +1269,20 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                 if (r->d2_flags & D64_ROB_D2_COMPANION) {
                     draw_sprite_billboard_ex(sb, D64_SPR_MUZZLE, (unsigned)(gs->tick % 3u),
                                              cam, rpos, 3, 42000, D64_GPU_TRANSLUCENT);
+                } else if (g_d64_opts.emissive_on && !s_pip_pass && r->cloak_type == 0u) {
+                    d64_fix spd_man = d64_fix_abs(r->vel.x) + d64_fix_abs(r->vel.y) + d64_fix_abs(r->vel.z);
+                    if (r->awareness > 0u || spd_man > D64_I2F(6)) {
+                        d64_fix rad_off = (d64_fix)((int32_t)(r->radius >= 3u ? r->radius : 5u) * 45875);
+                        d64_vec3 gpos = {
+                            rpos.x - d64_fix_mul(r->fwd.x, rad_off),
+                            rpos.y - d64_fix_mul(r->fwd.y, rad_off),
+                            rpos.z - d64_fix_mul(r->fwd.z, rad_off)
+                        };
+                        d64_gpu_set_xlu_alpha(108u);
+                        draw_sprite_billboard_ex(sb, D64_SPR_SPARK_3, (unsigned)((gs->tick + i) & 3u),
+                                                 cam, gpos, 3, 18000, D64_GPU_TRANSLUCENT);
+                        d64_gpu_set_xlu_alpha(148u);
+                    }
                 }
             }
         }
@@ -1400,13 +1527,65 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
         /* In multiplayer split-screen, render other alive ships with real Pyro-GX POF! */
         for (unsigned other = 0u; other < gs->player_count; ++other) {
             const d64_ship_t *osh;
-            if (other == player_idx) continue;
+            if ((int)other == skip_player_idx) continue;
             osh = &gs->players[other];
             if (osh->alive && osh->seg < lvl->hdr->nsegs && s_seg_vis_flags[osh->seg])
                 draw_entity_mesh(mb, D64_MESH_SHIP, cam, osh->pos, &osh->orient,
                                  (other & 1u) ? 0xcfffu : 0xffffu);
         }
     }
+}
+
+void d64_render_world_ex(const d64_level_view_t *lvl, const d64_game_state_t *gs,
+                         const d64_ship_t *cam, const d64_gpu_viewport_t *vp,
+                         d64_vis_set_t *vis_out)
+{
+    if (!lvl || !lvl->loaded || !gs || !cam || !vp)
+        return;
+    render_world_internal(lvl, gs, cam, -1, vp, vis_out);
+}
+
+void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
+                     unsigned player_idx, const d64_gpu_viewport_t *vp,
+                     d64_vis_set_t *vis_out)
+{
+    const d64_ship_t *cam;
+    d64_ship_t exit_cam_ship;
+    d64_ship_t shaken_cam;
+
+    if (!lvl || !lvl->loaded || !gs || !vp || player_idx >= gs->player_count)
+        return;
+    cam = &gs->players[player_idx];
+
+    if (gs->exit_seq_active && gs->exit_stage >= D64_EXIT_LOOKBACK) {
+        memset(&exit_cam_ship, 0, sizeof(exit_cam_ship));
+        exit_cam_ship.pos    = gs->exit_cam_pos;
+        exit_cam_ship.orient = gs->exit_cam_orient;
+        exit_cam_ship.seg    = gs->exit_cam_seg;
+        exit_cam_ship.alive  = 1u;
+        cam = &exit_cam_ship;
+    }
+
+    if (gs->shake_ticks > 0u) {
+        uint32_t rng = gs->tick * 1103515245u + 12345u;
+        d64_fix amp = (gs->shake_ticks > 15u) ? 49152 : 24576;
+        d64_fix ox = (rng & (1u << 16)) ? amp : -amp;
+        d64_fix oy = (rng & (1u << 17)) ? amp : -amp;
+        shaken_cam = *cam;
+        shaken_cam.pos.x += d64_fix_mul(cam->orient.r.x, ox) + d64_fix_mul(cam->orient.u.x, oy);
+        shaken_cam.pos.y += d64_fix_mul(cam->orient.r.y, ox) + d64_fix_mul(cam->orient.u.y, oy);
+        shaken_cam.pos.z += d64_fix_mul(cam->orient.r.z, ox) + d64_fix_mul(cam->orient.u.z, oy);
+        cam = &shaken_cam;
+    }
+
+    /* Stages 3 & 4: Planet Surface Exterior Scene (stars, Earth/Sun, 16x16 terrain, exit POF, ship). */
+    if (gs->exit_seq_active &&
+        (gs->exit_stage == D64_EXIT_OUTSIDE || gs->exit_stage == D64_EXIT_STOPPED)) {
+        render_exterior_scene(lvl, gs, cam, vp, vis_out);
+        return;
+    }
+
+    render_world_internal(lvl, gs, cam, (int)player_idx, vp, vis_out);
 }
 
 void d64_render_hud_player_strip(const d64_ship_t *sh, int y_top, int height, const char *label)

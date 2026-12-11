@@ -19,14 +19,15 @@ enum {
     D64_FRONT_LAUNCH     = 9,
     D64_FRONT_PILOT      = 10,
     D64_FRONT_PILOT_EDIT = 11,
-    D64_FRONT_LOAD       = 12
+    D64_FRONT_LOAD       = 12,
+    D64_FRONT_VIDEO      = 13
 };
 
 enum {
     D64_FRONT_OP_INIT      = 0u,
     D64_FRONT_OP_UPDATE    = 1u,
     D64_FRONT_OP_DRAW      = 2u,
-    D64_FRONT_OP_SETMODE   = 3u, /* arg low 8 bits = display mode (0..2) */
+    D64_FRONT_OP_SETMODE   = 3u, /* arg low 8 bits = display mode (0..3) */
     D64_FRONT_OP_TALLY     = 4u, /* enter end-of-level tally */
     D64_FRONT_OP_GAMEOVER  = 5u, /* enter game-over screen */
     D64_FRONT_OP_NEXT_BRF  = 6u  /* enter next-level planet briefing */
@@ -54,7 +55,7 @@ typedef struct {
     uint8_t  level_index;
     uint8_t  players;      /* 1 or 2 (split-screen) */
     uint8_t  mp_mode;      /* 0=Solo, 1=2P Co-op, 2=2P Anarchy */
-    uint8_t  display_mode; /* 0=320x240, 1=640x240 (Pak), 2=640x400i (Pak) */
+    uint8_t  display_mode; /* 0=320x240, 1=640x240, 2=640x400i, 3=320x240 32B */
     uint8_t  brf_page;
     uint8_t  brf_end_page;
     uint8_t  brf_after;    /* screen to enter after briefing ends */

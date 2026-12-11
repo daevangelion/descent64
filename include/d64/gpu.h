@@ -36,6 +36,7 @@ enum {
     D64_GPU_CLAMP_T     = 2,
     D64_GPU_CUTOUT      = 4,
     D64_GPU_TRANSLUCENT = 8,
+    D64_GPU_DECAL       = 16,
     D64_GPU_TWO_SIDED   = 128
 };
 
@@ -86,6 +87,9 @@ typedef struct {
 
 void d64_gpu_init(void);
 void d64_gpu_set_filter(int bilinear);
+void d64_gpu_set_dither(unsigned mode);
+void d64_gpu_set_aa(int enabled);
+void d64_gpu_set_fog(int enabled);
 void d64_gpu_set_xlu_alpha(uint8_t alpha);
 void d64_gpu_frame_begin(uint16_t clear_rgba5551, int clear_depth);
 void d64_gpu_frame_begin_keep(int attach_zbuf);

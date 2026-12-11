@@ -134,6 +134,14 @@ typedef struct {
     uint8_t sfx_on;       /* 1=on, 0=muted */
     uint8_t music_source; /* D64_MUSIC_SRC_AUTO, D64_MUSIC_SRC_MIDI, or D64_MUSIC_SRC_SD_MIDI */
     uint8_t tex_filter;   /* 1=BILINEAR (default), 0=POINT */
+    uint8_t vi_filter;    /* 0=OFF, 1=DEDITHER, 2=AA+DEDITHER */
+    uint8_t rdp_dither;   /* 0=OFF, 1=BAYER, 2=MAGIC */
+    uint8_t rdp_aa;       /* 0=OFF, 1=REDUCED */
+    uint8_t fog_on;       /* 0=OFF, 1=ON */
+    uint8_t widescreen;   /* 0=4:3, 1=16:9 */
+    uint8_t decals_on;    /* 0=OFF, 1=ON (default 1) */
+    uint8_t emissive_on;  /* 0=OFF, 1=ON (default 1) */
+    uint8_t pip_mode;     /* 0=OFF, 1=GUIDED (default 1), 2=REAR+GUIDED */
 } d64_options_t;
 
 typedef struct {
@@ -215,7 +223,18 @@ typedef struct {
 
 #define D64_MAX_FX         32u
 #define D64_FX_TRANSLUCENT 1u
+#define D64_MAX_DECALS     32u
 #define D64_MAX_MATCENS    8u
+
+typedef struct {
+    int16_t  pos[3];    /* world units */
+    int8_t   normal[3]; /* Q0.7 unit normal */
+    uint8_t  radius;    /* world units (2..6) */
+    uint16_t seg;
+    uint16_t ttl;       /* ticks remaining (up to 900) */
+    uint8_t  active;
+    uint8_t  kind;      /* 0 = laser/small burn, 1 = missile/heavy scorch */
+} d64_decal_t;
 
 typedef struct {
     d64_vec3 pos;
@@ -426,6 +445,10 @@ typedef struct {
     d64_vec3    omega_bolt_p0;
     d64_vec3    omega_bolt_p1;
     uint8_t     seg_light_dim[(D64_MAX_SEGS + 7u) / 8u];
+    d64_decal_t decals[D64_MAX_DECALS];
+    uint8_t     decal_head;
+    uint8_t     pip_toggle_cd;
+    uint8_t     pad_dec[2];
 } d64_game_state_t;
 
 extern d64_options_t g_d64_opts;

@@ -364,3 +364,27 @@ Because the N64 RDP edge walker always rasterizes triangles top-to-bottom starti
     2. Real-time BFS-guided 6-DOF flight through Level 1 using genuine `d64_game_tick()` and `d64_pad_t` inputs (never teleporting):
        - Engages nearby hostile robots with LOS using lasers/missiles, fires flares in corridors, collects reachable keys (`POW 4/5/6`), shoots shootable switches/doors blocking progression, destroys the Reactor, and flies all the way through the 4-stage escape tunnel + exterior explosion + Mission Tally (`60` frames).
     3. Captures every rendered frame (`30 Hz` locked, `sys_shot()`) and emits structured `PT_MUSIC <frame> <song>` and `PT_SFX <frame> <sfx_id> <vol> <pan>` lines to the harness log so an offline host tool (`tools/run/make_playthrough_video.py`) can mix the cooked `DSFX` sound effects + `FluidR3_GM` WAV soundtrack into a synchronized 30 fps H.264/AAC `.mp4` video.
+
+## Blast Scorch Decals, Emissive Glow & Live 3D PIP Camera (Wave 2)
+
+All three world-rendering enhancements are runtime-configurable via `g_d64_opts` (`decals_on`, `emissive_on`, `pip_mode`) with zero post-boot heap allocations and zero impact on stock 4 MiB RDRAM budgets:
+
+1. **Wall Blast Scorch Decals (`g_d64_opts.decals_on`, `D64_GPU_DECAL`)**:
+   - Store a compact ring buffer of `D64_MAX_DECALS = 32u` wall decals (`d64_decal_t`: `int16_t pos[3]` world units, `int8_t normal[3]` Q0.7 unit normal, `uint16_t seg`, `uint8_t radius` in world units `2..6`, `uint8_t active`, `uint16_t ttl` ticks up to `900u` = 30 s) inside `d64_game_state_t` (cleared on level start, zero heap).
+   - Whenever a projectile impacts a solid wall (using the exact hit position, segment, and collision triangle outward normal from `collide_sphere_segment` / wall hit check; skip flares and vulcan/non-explosive misses or give small `2 u` laser/vulcan burn marks vs `5 u` missile/plasma/fusion scorch craters), record a decal in the ring buffer (`decal_head = (decal_head + 1u) % D64_MAX_DECALS`).
+   - Each tick, decrement `ttl` and clear expired decals (`ttl == 0`).
+   - In `engine/render/render.c`: when `g_d64_opts.decals_on != 0u`, for each active decal in a visible segment (`s_seg_vis_flags[dc->seg]`), build a tangent-plane quad (`±radius` along orthonormal tangent vectors `u, v` perpendicular to `normal`, nudged `+0.25 u` along `normal`) in GPU scratch memory (`d64_gpu_scratch_verts`), render using `D64_GPU_FLAT | D64_GPU_DECAL | D64_GPU_TRANSLUCENT | D64_GPU_TWO_SIDED` (or dark scorch texture/shaded octagon/quad with dark charcoal center `0x1085u` fading smoothly during its last `60` ticks via `d64_gpu_set_xlu_alpha`) so N64 hardware `ZMODE_DECAL` eliminates Z-fighting cleanly against coplanar walls.
+2. **Full-Bright Emissive Glow (`g_d64_opts.emissive_on`)**:
+   - When `g_d64_opts.emissive_on != 0u`:
+     - **Lava, Forcefields & Intact Lit Wall Panels**: In `engine/render/render.c`, wall batches whose material has `D64_MAT_LAVA` or `D64_MAT_FORCEFIELD`, or batches belonging to an intact lit panel (`(p->flags & D64_PANEL_FLAG_LIGHT) != 0u` and not broken in `gs->panel_broken`), ignore `seg_light_dim` darkening and apply a `+40` vertex brightness boost so lights and lava stay vividly glowing even in darkened or shot-out rooms.
+     - **Robot Thruster / Core Glow**: Active non-cloaked, non-reactor robots moving faster than `6 u/s` (or with `awareness > 0`) emit a subtle translucent engine-glow billboard (`D64_SPR_MUZZLE` / `D64_SPR_SPARK_3`, `D64_GPU_TRANSLUCENT`, `xlu_alpha = 110u`) slightly behind their rear (`r->pos - r->fwd * radius`) so active enemies remain legible and atmospheric in dark/fogged corridors.
+   - When `g_d64_opts.emissive_on == 0u`: disable the emissive boost and robot thruster glow billboards.
+3. **Live 3D Picture-in-Picture (PIP) Camera (`g_d64_opts.pip_mode`)**:
+   - Configurable modes: `0 = OFF`, `1 = GUIDED` (auto-shows live nose-cam when P1 has an active `D64_SHOT_GUIDED` in flight), `2 = REAR+GUIDED` (persistent rear-view mirror in 1P gameplay, automatically switching to Guided Missile nose-cam when a Guided Missile is active).
+   - Also toggleable on the fly during 1P gameplay via **L + C-Down** (edge-triggered, cycling `pip_mode` or toggling rear-view mirror on/off and displaying a brief HUD toast `"REAR VIEW ON"` / `"REAR VIEW OFF"`).
+   - Disabled automatically during 2P splitscreen, exterior exit sequence, and automap/pause screens to stay well within stock 4 MiB frame budgets.
+   - **Rendering (`engine/core/app.c` & `engine/render/render.c`)**:
+     - Placed in the top-right corner below the score line (`logical x=216, y=22, w=96, h=64`, mapped proportionally to physical display width/height for `320×240`, `640×240`, `640×400`, and `320×240 32B`).
+     - Clear only that sub-rectangle's color & Z-buffer (`d64_gpu_clear_rect(216, 22, 96, 64, 0x0001u, 1, 1)`), construct a temporary `d64_ship_t pip_cam` (for Guided Missile: `pos = sh->pos`, `seg = sh->seg`, `orient` facing `sh->vel`; for Rear-View: `pos = p0->pos`, `seg = p0->seg`, `orient.f = -p0->orient.f`, `orient.r = -p0->orient.r`, `orient.u = p0->orient.u`), and render with `d64_render_world_ex(lvl, gs, &pip_cam, &pip_vp, NULL)` (using a compact portal visibility cap when rendering PIP so frame time stays fast on stock 4 MiB!).
+     - Draw a crisp 1 px HUD border (`0x2fe9u` green for `GUIDED`, `0x07ffu` cyan for `REAR`) and tiny label (`"GUIDED"` / `"REAR"`) in the 2D HUD pass right after.
+

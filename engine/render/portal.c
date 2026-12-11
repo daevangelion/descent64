@@ -98,6 +98,9 @@ void d64_portal_walk(const d64_level_view_t *lvl, const d64_game_state_t *gs,
     uint8_t best_depth[D64_VIS_MAX_SEGS];
     uint8_t queued[D64_VIS_MAX_SEGS];
     unsigned head = 0u, tail = 0u, expansions = 0u;
+    int is_pip = d64_render_is_pip_pass();
+    uint16_t max_segs = is_pip ? 24u : D64_VIS_MAX_SEGS;
+    unsigned max_exp  = is_pip ? 64u : PORTAL_MAX_EXPANSIONS;
     d64_fix fx_fix, fy_fix;
     int64_t fx_i, fy_i;
 
@@ -125,7 +128,7 @@ void d64_portal_walk(const d64_level_view_t *lvl, const d64_game_state_t *gs,
     queue[tail] = 0u;
     tail = (tail + 1u) & (PORTAL_QUEUE_SIZE - 1u);
 
-    while (head != tail && expansions < PORTAL_MAX_EXPANSIONS) {
+    while (head != tail && expansions < max_exp) {
         uint16_t cur_idx = queue[head];
         uint8_t cur_depth;
         d64_vis_seg_t cur;
@@ -174,7 +177,7 @@ void d64_portal_walk(const d64_level_view_t *lvl, const d64_game_state_t *gs,
             next_depth = (uint8_t)(cur_depth + 1u);
             idx = seen_idx[pt->neighbor_seg];
             if (idx == 0xffffu) {
-                if (out->count >= D64_VIS_MAX_SEGS)
+                if (out->count >= max_segs)
                     continue;
                 idx = out->count++;
                 seen_idx[pt->neighbor_seg] = idx;

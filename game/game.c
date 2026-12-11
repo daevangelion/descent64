@@ -28,7 +28,21 @@
 #define SHOT_OWNER_ROBOT     0xffu
 
 const d64_qw_capture_t *g_d64_qw_capture;
-d64_options_t g_d64_opts = { 0u, 1u, 1u, 0u, 1u };
+d64_options_t g_d64_opts = {
+    0u, /* invert_pitch */
+    1u, /* music_on */
+    1u, /* sfx_on */
+    0u, /* music_source */
+    1u, /* tex_filter */
+    0u, /* vi_filter */
+    0u, /* rdp_dither */
+    0u, /* rdp_aa */
+    0u, /* fog_on */
+    0u, /* widescreen */
+    1u, /* decals_on */
+    1u, /* emissive_on */
+    1u  /* pip_mode */
+};
 static d64_game_state_t *gs;
 
 void d64_game_init(void)
@@ -930,6 +944,41 @@ static void spawn_fx_ex(d64_vec3 pos, uint16_t seg, uint8_t ttl, uint8_t size,
 static void spawn_fx(d64_vec3 pos, uint16_t seg, uint8_t ttl, uint8_t size)
 {
     spawn_fx_ex(pos, seg, ttl, size, D64_SPR_EXPLOSION, 0u);
+}
+
+static void spawn_decal(d64_vec3 pos, d64_vec3 normal, uint16_t seg, uint8_t radius, uint8_t kind)
+{
+    d64_decal_t *dc;
+    int32_t px, py, pz, nx, ny, nz;
+    if (!gs)
+        return;
+    dc = &gs->decals[gs->decal_head % D64_MAX_DECALS];
+    gs->decal_head = (uint8_t)((gs->decal_head + 1u) % D64_MAX_DECALS);
+    px = D64_F2I(pos.x + D64_FIX_HALF);
+    py = D64_F2I(pos.y + D64_FIX_HALF);
+    pz = D64_F2I(pos.z + D64_FIX_HALF);
+    if (px < -32768) px = -32768; else if (px > 32767) px = 32767;
+    if (py < -32768) py = -32768; else if (py > 32767) py = 32767;
+    if (pz < -32768) pz = -32768; else if (pz > 32767) pz = 32767;
+    nx = (int32_t)(((int64_t)normal.x * 127) >> 16);
+    ny = (int32_t)(((int64_t)normal.y * 127) >> 16);
+    nz = (int32_t)(((int64_t)normal.z * 127) >> 16);
+    if (nx < -127) nx = -127; else if (nx > 127) nx = 127;
+    if (ny < -127) ny = -127; else if (ny > 127) ny = 127;
+    if (nz < -127) nz = -127; else if (nz > 127) nz = 127;
+    if (radius < 2u) radius = 2u;
+    if (radius > 6u) radius = 6u;
+    dc->pos[0]    = (int16_t)px;
+    dc->pos[1]    = (int16_t)py;
+    dc->pos[2]    = (int16_t)pz;
+    dc->normal[0] = (int8_t)nx;
+    dc->normal[1] = (int8_t)ny;
+    dc->normal[2] = (int8_t)nz;
+    dc->radius    = radius;
+    dc->seg       = seg;
+    dc->ttl       = 900u;
+    dc->active    = 1u;
+    dc->kind      = kind;
 }
 
 static void spawn_weapon_impact_fx(uint8_t wp_id, uint8_t kind, uint8_t splash,
@@ -4165,6 +4214,15 @@ static void tick_fx_and_matcens(const d64_level_view_t *lvl)
         }
     }
 
+    for (i = 0u; i < D64_MAX_DECALS; ++i) {
+        if (gs->decals[i].active) {
+            if (gs->decals[i].ttl <= 1u)
+                gs->decals[i].active = 0u;
+            else
+                gs->decals[i].ttl--;
+        }
+    }
+
     if (!spawn_bots || !lvl || !lvl->loaded)
         return;
 
@@ -5660,6 +5718,33 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                                     (d64_fix)ct->n[1] << 2,
                                     (d64_fix)ct->n[2] << 2
                                 };
+                                {
+                                    d64_vec3 hit_pt = prev_pos;
+                                    int32_t d_prev = plane_dist_q14(ct->n, ct->d, prev_pos);
+                                    int32_t d_cur  = plane_dist_q14(ct->n, ct->d, sh->pos);
+                                    int heavy;
+                                    if (d_prev > 0 && d_prev > d_cur) {
+                                        int64_t den = (int64_t)d_prev - (int64_t)d_cur;
+                                        hit_pt.x = prev_pos.x + (d64_fix)(((int64_t)(sh->pos.x - prev_pos.x) * d_prev) / den);
+                                        hit_pt.y = prev_pos.y + (d64_fix)(((int64_t)(sh->pos.y - prev_pos.y) * d_prev) / den);
+                                        hit_pt.z = prev_pos.z + (d64_fix)(((int64_t)(sh->pos.z - prev_pos.z) * d_prev) / den);
+                                    }
+                                    heavy = (sh->splash > 0u ||
+                                             sh->kind == D64_SHOT_PLASMA ||
+                                             sh->kind == D64_SHOT_FUSION ||
+                                             sh->kind == D64_SHOT_PHOENIX ||
+                                             sh->kind == D64_SHOT_CONCUSSION ||
+                                             sh->kind == D64_SHOT_HOMING ||
+                                             sh->kind == D64_SHOT_SMART ||
+                                             sh->kind == D64_SHOT_MEGA ||
+                                             sh->kind == D64_SHOT_FLASH ||
+                                             sh->kind == D64_SHOT_GUIDED ||
+                                             sh->kind == D64_SHOT_MERCURY ||
+                                             sh->kind == D64_SHOT_EARTHSHAKER ||
+                                             sh->kind == D64_SHOT_SHAKER_SUB ||
+                                             sh->kind == D64_SHOT_SMART_PLASMA);
+                                    spawn_decal(hit_pt, n_fix, sh->seg, heavy ? 5u : 2u, heavy ? 1u : 0u);
+                                }
                                 if (do_bounce && sh->kind == D64_SHOT_GUIDED) {
                                     /* Guided missile: 1 glancing wall bounce (dot > -1/6), direct hit detonates. */
                                     d64_vec3 vdir = d64_vec3_norm(sh->vel);

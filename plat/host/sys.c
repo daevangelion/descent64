@@ -23,6 +23,7 @@ static uint8_t *host_pack;
 static uint32_t host_pack_size;
 static int host_has_pak;
 static unsigned host_disp_mode;
+static unsigned host_vi_filter;
 static const uint16_t *host_last_fb;
 static uint16_t host_fb_w = D64_WIDTH, host_fb_h = D64_HEIGHT;
 static int host_shot_idx;
@@ -199,7 +200,7 @@ unsigned sys_display_mode(void) { return host_disp_mode; }
 
 uint16_t sys_display_width(void)
 {
-    return host_disp_mode == 0u ? 320u : 640u;
+    return (host_disp_mode == 0u || host_disp_mode == 3u) ? 320u : 640u;
 }
 
 uint16_t sys_display_height(void)
@@ -214,8 +215,19 @@ void sys_display_set(unsigned mode)
     if (mode >= SYS_DISPLAY_MODES)
         mode = 0u;
     host_disp_mode = mode;
-    log_printf("display: mode=%u %ux%u\n", mode,
-               (unsigned)sys_display_width(), (unsigned)sys_display_height());
+    log_printf("display: mode=%u %ux%u %ubpp\n", mode,
+               (unsigned)sys_display_width(), (unsigned)sys_display_height(),
+               mode == 3u ? 32u : 16u);
+}
+
+void sys_display_set_filter(unsigned vi_filter)
+{
+    host_vi_filter = (vi_filter <= 2u) ? vi_filter : 0u;
+}
+
+unsigned sys_display_filter(void)
+{
+    return host_vi_filter;
 }
 
 int sys_shot(const char *name)

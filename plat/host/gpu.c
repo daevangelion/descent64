@@ -18,6 +18,9 @@ static d64_gpu_material_t cur_mat;
 static d64_gpu_counts_t cur_cnt;
 static int in_frame;
 static int tex_filter = 1;
+static unsigned dither_mode = 0u;
+static int aa_on = 0;
+static int fog_on = 0;
 static uint8_t xlu_alpha = 148u;
 static const uint8_t *last_tex;
 static const uint8_t *last_tlut;
@@ -30,14 +33,38 @@ static uint32_t sv_used, sp_used, si_used;
 void d64_gpu_init(void)
 {
     tex_filter = 1;
+    dither_mode = 0u;
+    aa_on = 0;
+    fog_on = 0;
     xlu_alpha = 148u;
     (void)tex_filter;
+    (void)dither_mode;
+    (void)aa_on;
+    (void)fog_on;
 }
 
 void d64_gpu_set_filter(int bilinear)
 {
     tex_filter = bilinear ? 1 : 0;
     (void)tex_filter;
+}
+
+void d64_gpu_set_dither(unsigned mode)
+{
+    dither_mode = (mode <= 2u) ? mode : 0u;
+    (void)dither_mode;
+}
+
+void d64_gpu_set_aa(int enabled)
+{
+    aa_on = enabled ? 1 : 0;
+    (void)aa_on;
+}
+
+void d64_gpu_set_fog(int enabled)
+{
+    fog_on = enabled ? 1 : 0;
+    (void)fog_on;
 }
 
 void d64_gpu_set_xlu_alpha(uint8_t alpha)

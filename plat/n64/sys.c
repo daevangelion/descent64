@@ -269,10 +269,13 @@ unsigned sys_display_mode(void)
 {
     uint32_t w = display_get_width();
     uint32_t h = display_get_height();
+    uint32_t bpp = display_get_bitdepth();
     if (w == 640u && h == 400u)
         return 2u;
     if (w == 640u)
         return 1u;
+    if (bpp == 4u)
+        return 3u;
     return 0u;
 }
 
@@ -296,7 +299,8 @@ int sys_shot(const char *name)
     (void)name;
     if (!last_surface || !th_present())
         return 1;
-    th_screenshot(last_surface->buffer, (int)last_surface->width, (int)last_surface->height, 2);
+    th_screenshot(last_surface->buffer, (int)last_surface->width,
+                  (int)last_surface->height, (int)display_get_bitdepth());
     return 0;
 }
 

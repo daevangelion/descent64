@@ -509,32 +509,27 @@ static uint32_t front_update(void)
 
     if (g_front.screen == D64_FRONT_OPTIONS) {
         if (pressed & D64_BTN_D_UP)
-            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 5u) % 6u);
+            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 4u) % 5u);
         if (pressed & D64_BTN_D_DOWN)
-            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 1u) % 6u);
+            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 1u) % 5u);
         if (pressed & (D64_BTN_D_LEFT | D64_BTN_D_RIGHT | D64_BTN_A | D64_BTN_START)) {
             int dir = (pressed & D64_BTN_D_LEFT) ? -1 : 1;
             int changed = 0;
-            if (g_front.sub_cursor == 0u && sys_display_modes() > 1u) {
-                unsigned nm = sys_display_modes();
-                g_front.display_mode = (uint8_t)(((int)g_front.display_mode + dir + (int)nm) % (int)nm);
-                sys_display_set(g_front.display_mode);
-                g_front.brf_ver++;
-                changed = 1;
+            if (g_front.sub_cursor == 0u && (pressed & (D64_BTN_A | D64_BTN_START))) {
+                g_front.sub_cursor = 0u;
+                g_front.display_mode = (uint8_t)sys_display_mode();
+                g_front.screen = D64_FRONT_VIDEO;
+                return 0u;
             } else if (g_front.sub_cursor == 1u) {
-                g_d64_opts.tex_filter ^= 1u;
-                d64_gpu_set_filter(g_d64_opts.tex_filter);
-                changed = 1;
-            } else if (g_front.sub_cursor == 2u) {
                 d64_music_cycle_mode(dir);
                 changed = 1;
-            } else if (g_front.sub_cursor == 3u) {
+            } else if (g_front.sub_cursor == 2u) {
                 g_d64_opts.sfx_on ^= 1u;
                 changed = 1;
-            } else if (g_front.sub_cursor == 4u) {
+            } else if (g_front.sub_cursor == 3u) {
                 g_d64_opts.invert_pitch ^= 1u;
                 changed = 1;
-            } else if (g_front.sub_cursor == 5u && (pressed & (D64_BTN_A | D64_BTN_START))) {
+            } else if (g_front.sub_cursor == 4u && (pressed & (D64_BTN_A | D64_BTN_START))) {
                 g_front.screen = D64_FRONT_CONTROLS;
             }
             if (changed)
@@ -545,9 +540,85 @@ static uint32_t front_update(void)
         return 0u;
     }
 
-    if (g_front.screen == D64_FRONT_CONTROLS) {
-        if (pressed & (D64_BTN_A | D64_BTN_B | D64_BTN_START))
+    if (g_front.screen == D64_FRONT_VIDEO) {
+        if (pressed & D64_BTN_D_UP)
+            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 9u) % 10u);
+        if (pressed & D64_BTN_D_DOWN)
+            g_front.sub_cursor = (uint8_t)((g_front.sub_cursor + 1u) % 10u);
+        if (pressed & (D64_BTN_D_LEFT | D64_BTN_D_RIGHT | D64_BTN_A | D64_BTN_START)) {
+            int dir = (pressed & D64_BTN_D_LEFT) ? -1 : 1;
+            int changed = 0;
+            switch (g_front.sub_cursor) {
+            case 0u:
+                if (sys_display_modes() > 1u) {
+                    unsigned nm = sys_display_modes();
+                    g_front.display_mode = (uint8_t)(((int)g_front.display_mode + dir + (int)nm) % (int)nm);
+                    sys_display_set(g_front.display_mode);
+                    g_front.display_mode = (uint8_t)sys_display_mode();
+                    g_front.brf_ver++;
+                    changed = 1;
+                }
+                break;
+            case 1u:
+                g_d64_opts.widescreen ^= 1u;
+                changed = 1;
+                break;
+            case 2u:
+                g_d64_opts.tex_filter ^= 1u;
+                d64_gpu_set_filter(g_d64_opts.tex_filter);
+                changed = 1;
+                break;
+            case 3u:
+                g_d64_opts.vi_filter = (uint8_t)(((int)g_d64_opts.vi_filter + dir + 3) % 3);
+                sys_display_set_filter(g_d64_opts.vi_filter);
+                g_front.brf_ver++;
+                changed = 1;
+                break;
+            case 4u:
+                g_d64_opts.rdp_dither = (uint8_t)(((int)g_d64_opts.rdp_dither + dir + 3) % 3);
+                d64_gpu_set_dither(g_d64_opts.rdp_dither);
+                changed = 1;
+                break;
+            case 5u:
+                g_d64_opts.rdp_aa ^= 1u;
+                d64_gpu_set_aa(g_d64_opts.rdp_aa);
+                changed = 1;
+                break;
+            case 6u:
+                g_d64_opts.fog_on ^= 1u;
+                d64_gpu_set_fog(g_d64_opts.fog_on);
+                changed = 1;
+                break;
+            case 7u:
+                g_d64_opts.decals_on ^= 1u;
+                changed = 1;
+                break;
+            case 8u:
+                g_d64_opts.emissive_on ^= 1u;
+                changed = 1;
+                break;
+            case 9u:
+                g_d64_opts.pip_mode = (uint8_t)(((int)g_d64_opts.pip_mode + dir + 3) % 3);
+                changed = 1;
+                break;
+            default:
+                break;
+            }
+            if (changed)
+                d64_save_sync_options(g_front.display_mode);
+        }
+        if (pressed & D64_BTN_B) {
+            g_front.sub_cursor = 0u;
             g_front.screen = D64_FRONT_OPTIONS;
+        }
+        return 0u;
+    }
+
+    if (g_front.screen == D64_FRONT_CONTROLS) {
+        if (pressed & (D64_BTN_A | D64_BTN_B | D64_BTN_START)) {
+            g_front.sub_cursor = 4u;
+            g_front.screen = D64_FRONT_OPTIONS;
+        }
         return 0u;
     }
 
@@ -692,8 +763,13 @@ static uint32_t front_update(void)
 
 static void front_draw(void)
 {
-    static const char *mode_names[3] = { "320X240", "640X240 PAK", "640X400 PAK" };
-    static const char *mp_names[3]   = { "1P CAMPAIGN", "2P CO-OP SPLIT", "2P ANARCHY SPLIT" };
+    static const char *mode_names[SYS_DISPLAY_MODES] = {
+        "320X240", "640X240", "640X400", "320X240 32B"
+    };
+    static const char *vi_names[3]     = { "OFF", "DEDITHER", "AA+DEDITHER" };
+    static const char *dither_names[3] = { "OFF", "BAYER", "MAGIC" };
+    static const char *pip_names[3]    = { "OFF", "GUIDED", "REAR+GUIDED" };
+    static const char *mp_names[3]     = { "1P CAMPAIGN", "2P CO-OP SPLIT", "2P ANARCHY SPLIT" };
     static const char *diff_names[5] = { "TRAINEE", "ROOKIE", "HOTSHOT", "ACE", "INSANE" };
     static const uint16_t brf_cols[3] = { 0x2fe9u, 0xdedbu, 0xffe1u };
     static const uint16_t sel_pulse[4] = { 0xffe1u, 0xff41u, 0xffe1u, 0xffffu };
@@ -815,6 +891,9 @@ static void front_draw(void)
             if (zdist < 12)
                 zdist = 12;
 
+            int prev_fog = g_d64_opts.fog_on ? 1 : 0;
+            if (prev_fog)
+                d64_gpu_set_fog(0);
             view.vp.x    = (int16_t)((196 * sw) / (int)D64_WIDTH);
             view.vp.y    = (int16_t)((62  * sh) / (int)D64_HEIGHT);
             view.vp.w    = (int16_t)((108 * sw) / (int)D64_WIDTH);
@@ -830,6 +909,8 @@ static void front_draw(void)
             xf.pos   = (d64_vec3){ 0, 0, D64_I2F(zdist) };
             xf.shift = (int32_t)me->shift;
             d64_render_draw_mesh_submodel(mb, brf_mesh_id, -1, &xf, 0xffffu);
+            if (prev_fog)
+                d64_gpu_set_fog(1);
         }
 
         d64_gpu_frame_end(NULL);
@@ -993,36 +1074,58 @@ static void front_draw(void)
         d64_gpu_2d_fill(110, 78, 100, 1, 0xff41u);
         d64_gpu_2d_fill(111, 79, 100, 1, 0x0001u);
 
-        d64_snprintf(row_buf, sizeof(row_buf),
-                     g_front.sub_cursor == 0 ? "< VIDEO: %s >" : "VIDEO: %s",
-                     sys_display_modes() > 1u ? mode_names[g_front.display_mode % 3u] : "320X240 (4MB)");
-        d64_font_draw_centered(160, 88, 1, g_front.sub_cursor == 0 ? sel_col : unsel_col, row_buf);
+        d64_font_draw_centered(160, 92, 1, g_front.sub_cursor == 0 ? sel_col : 0x07ffu,
+                               g_front.sub_cursor == 0 ? "> VIDEO & RENDER <" : "VIDEO & RENDER");
 
         d64_snprintf(row_buf, sizeof(row_buf),
-                     g_front.sub_cursor == 1 ? "< TEX FILTER: %s >" : "TEX FILTER: %s",
-                     g_d64_opts.tex_filter ? "BILINEAR" : "POINT");
-        d64_font_draw_centered(160, 105, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
-
-        {
-            d64_snprintf(row_buf, sizeof(row_buf),
-                         g_front.sub_cursor == 2 ? "< MUSIC: %s >" : "MUSIC: %s",
-                         d64_music_mode_label());
-            d64_font_draw_centered(160, 122, 1, g_front.sub_cursor == 2 ? sel_col : unsel_col, row_buf);
-        }
+                     g_front.sub_cursor == 1 ? "< MUSIC: %s >" : "MUSIC: %s",
+                     d64_music_mode_label());
+        d64_font_draw_centered(160, 110, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
 
         d64_snprintf(row_buf, sizeof(row_buf),
-                     g_front.sub_cursor == 3 ? "< SOUND FX: %s >" : "SOUND FX: %s",
+                     g_front.sub_cursor == 2 ? "< SOUND FX: %s >" : "SOUND FX: %s",
                      g_d64_opts.sfx_on ? "ON" : "OFF");
-        d64_font_draw_centered(160, 139, 1, g_front.sub_cursor == 3 ? sel_col : unsel_col, row_buf);
+        d64_font_draw_centered(160, 128, 1, g_front.sub_cursor == 2 ? sel_col : unsel_col, row_buf);
 
         d64_snprintf(row_buf, sizeof(row_buf),
-                     g_front.sub_cursor == 4 ? "< INVERT PITCH: %s >" : "INVERT PITCH: %s",
+                     g_front.sub_cursor == 3 ? "< INVERT PITCH: %s >" : "INVERT PITCH: %s",
                      g_d64_opts.invert_pitch ? "YES" : "NO");
-        d64_font_draw_centered(160, 156, 1, g_front.sub_cursor == 4 ? sel_col : unsel_col, row_buf);
+        d64_font_draw_centered(160, 146, 1, g_front.sub_cursor == 3 ? sel_col : unsel_col, row_buf);
 
-        d64_font_draw_centered(160, 173, 1, g_front.sub_cursor == 5 ? sel_col : unsel_col,
-                               g_front.sub_cursor == 5 ? "> VIEW CONTROLS <" : "VIEW CONTROLS");
-        d64_font_draw_centered(160, 216, 1, 0x8c71u, "A: TOGGLE   B: BACK");
+        d64_font_draw_centered(160, 164, 1, g_front.sub_cursor == 4 ? sel_col : unsel_col,
+                               g_front.sub_cursor == 4 ? "> VIEW CONTROLS <" : "VIEW CONTROLS");
+        d64_font_draw_centered(160, 216, 1, 0x8c71u, "A: SELECT   B: BACK");
+    } else if (g_front.screen == D64_FRONT_VIDEO) {
+        const char *vals[10];
+        static const char *labels[10] = {
+            "RESOLUTION", "ASPECT", "TEX FILTER", "VI FILTER", "RDP DITHER",
+            "RDP AA", "DEPTH FOG", "BLAST DECALS", "EMISSIVE GLOW", "PIP CAMERA"
+        };
+        vals[0] = sys_display_modes() > 1u
+                      ? mode_names[g_front.display_mode % SYS_DISPLAY_MODES]
+                      : "320X240 (4MB)";
+        vals[1] = g_d64_opts.widescreen ? "16:9" : "4:3";
+        vals[2] = g_d64_opts.tex_filter ? "BILINEAR" : "POINT";
+        vals[3] = vi_names[g_d64_opts.vi_filter % 3u];
+        vals[4] = dither_names[g_d64_opts.rdp_dither % 3u];
+        vals[5] = g_d64_opts.rdp_aa ? "REDUCED" : "OFF";
+        vals[6] = g_d64_opts.fog_on ? "ON" : "OFF";
+        vals[7] = g_d64_opts.decals_on ? "ON" : "OFF";
+        vals[8] = g_d64_opts.emissive_on ? "ON" : "OFF";
+        vals[9] = pip_names[g_d64_opts.pip_mode % 3u];
+
+        d64_font_draw_centered(160, 58, 1, 0xff41u, "VIDEO & RENDER");
+        d64_gpu_2d_fill(96, 68, 128, 1, 0xff41u);
+        d64_gpu_2d_fill(97, 69, 128, 1, 0x0001u);
+
+        for (unsigned i = 0u; i < 10u; ++i) {
+            int y = 74 + (int)i * 13;
+            d64_snprintf(row_buf, sizeof(row_buf),
+                         g_front.sub_cursor == i ? "< %s: %s >" : "%s: %s",
+                         labels[i], vals[i]);
+            d64_font_draw_centered(160, y, 1, g_front.sub_cursor == i ? sel_col : unsel_col, row_buf);
+        }
+        d64_font_draw_centered(160, 216, 1, 0x8c71u, "L/R/A: CHANGE   B: BACK");
     } else if (g_front.screen == D64_FRONT_CONTROLS) {
         draw_slim_frame(24, 32, 272, 168, 0x7bdfu);
         d64_font_draw_centered(160, 42, 1, 0xff41u, "N64 6-DOF CONTROLS");

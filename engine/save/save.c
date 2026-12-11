@@ -17,6 +17,14 @@ typedef struct {
     uint8_t     sfx_on;
     uint8_t     invert_pitch;
     uint8_t     tex_filter;
+    uint8_t     vi_filter;
+    uint8_t     rdp_dither;
+    uint8_t     rdp_aa;
+    uint8_t     fog_on;
+    uint8_t     widescreen;
+    uint8_t     decals_on;
+    uint8_t     emissive_on;
+    uint8_t     pip_mode;
     uint8_t     display_mode;
     uint8_t     last_copy; /* 0 = Copy A, 1 = Copy B */
     d64_pilot_t pilots[D64_SAVE_MAX_PILOTS];
@@ -103,6 +111,14 @@ static void init_default_roster(void)
     s_roster.sfx_on       = 1u;
     s_roster.invert_pitch = 0u;
     s_roster.tex_filter   = 1u;
+    s_roster.vi_filter    = 0u;
+    s_roster.rdp_dither   = 0u;
+    s_roster.rdp_aa       = 0u;
+    s_roster.fog_on       = 0u;
+    s_roster.widescreen   = 0u;
+    s_roster.decals_on    = 1u;
+    s_roster.emissive_on  = 1u;
+    s_roster.pip_mode     = 1u;
     s_roster.display_mode = 0u;
     s_roster.last_copy    = 0u;
     init_default_pilot(&s_roster.pilots[0], 0u, "PILOT 1");
@@ -125,6 +141,16 @@ static void pack_roster_record(uint8_t dst[D64_SAVE_ROSTER_SIZE])
                           ((s_roster.tex_filter ? 0u : 1u) << 7));
     dst[7] = opt_flags;
     put_be32(dst + 8, s_roster.seq);
+    dst[12] = 0xA5u;
+    dst[13] = s_roster.vi_filter <= 2u ? s_roster.vi_filter : 0u;
+    dst[14] = s_roster.rdp_dither <= 2u ? s_roster.rdp_dither : 0u;
+    dst[15] = s_roster.rdp_aa ? 1u : 0u;
+    dst[16] = s_roster.fog_on ? 1u : 0u;
+    dst[17] = s_roster.widescreen ? 1u : 0u;
+    dst[18] = s_roster.decals_on ? 1u : 0u;
+    dst[19] = s_roster.emissive_on ? 1u : 0u;
+    dst[20] = s_roster.pip_mode <= 2u ? s_roster.pip_mode : 1u;
+    dst[21] = s_roster.display_mode < SYS_DISPLAY_MODES ? s_roster.display_mode : 0u;
 
     for (uint8_t i = 0u; i < D64_SAVE_MAX_PILOTS; ++i) {
         const d64_pilot_t *p = &s_roster.pilots[i];
@@ -205,6 +231,26 @@ static void unpack_roster_record(const uint8_t src[D64_SAVE_ROSTER_SIZE])
     if (s_roster.display_mode > 2u)
         s_roster.display_mode = 0u;
     s_roster.seq = d64_be32(src + 8);
+    if (src[12] == 0xA5u) {
+        s_roster.vi_filter    = src[13] <= 2u ? src[13] : 0u;
+        s_roster.rdp_dither   = src[14] <= 2u ? src[14] : 0u;
+        s_roster.rdp_aa       = src[15] ? 1u : 0u;
+        s_roster.fog_on       = src[16] ? 1u : 0u;
+        s_roster.widescreen   = src[17] ? 1u : 0u;
+        s_roster.decals_on    = src[18] ? 1u : 0u;
+        s_roster.emissive_on  = src[19] ? 1u : 0u;
+        s_roster.pip_mode     = src[20] <= 2u ? src[20] : 1u;
+        s_roster.display_mode = src[21] < SYS_DISPLAY_MODES ? src[21] : 0u;
+    } else {
+        s_roster.vi_filter    = 0u;
+        s_roster.rdp_dither   = 0u;
+        s_roster.rdp_aa       = 0u;
+        s_roster.fog_on       = 0u;
+        s_roster.widescreen   = 0u;
+        s_roster.decals_on    = 1u;
+        s_roster.emissive_on  = 1u;
+        s_roster.pip_mode     = 1u;
+    }
 
     for (uint8_t i = 0u; i < D64_SAVE_MAX_PILOTS; ++i) {
         d64_pilot_t *p = &s_roster.pilots[i];
@@ -364,7 +410,18 @@ void d64_save_init(void)
     g_d64_opts.sfx_on       = s_roster.sfx_on;
     g_d64_opts.invert_pitch = s_roster.invert_pitch;
     g_d64_opts.tex_filter   = s_roster.tex_filter;
+    g_d64_opts.vi_filter    = s_roster.vi_filter;
+    g_d64_opts.rdp_dither   = s_roster.rdp_dither;
+    g_d64_opts.rdp_aa       = s_roster.rdp_aa;
+    g_d64_opts.fog_on       = s_roster.fog_on;
+    g_d64_opts.widescreen   = s_roster.widescreen;
+    g_d64_opts.decals_on    = s_roster.decals_on;
+    g_d64_opts.emissive_on  = s_roster.emissive_on;
+    g_d64_opts.pip_mode     = s_roster.pip_mode;
     d64_gpu_set_filter(g_d64_opts.tex_filter);
+    d64_gpu_set_dither(g_d64_opts.rdp_dither);
+    d64_gpu_set_aa(g_d64_opts.rdp_aa);
+    d64_gpu_set_fog(g_d64_opts.fog_on);
     {
         d64_game_state_t *mut = d64_game_state_mut();
         if (mut)
@@ -459,8 +516,19 @@ void d64_save_sync_options(uint8_t display_mode)
     s_roster.sfx_on       = g_d64_opts.sfx_on ? 1u : 0u;
     s_roster.invert_pitch = g_d64_opts.invert_pitch ? 1u : 0u;
     s_roster.tex_filter   = g_d64_opts.tex_filter ? 1u : 0u;
-    s_roster.display_mode = display_mode <= 2u ? display_mode : 0u;
+    s_roster.vi_filter    = g_d64_opts.vi_filter <= 2u ? g_d64_opts.vi_filter : 0u;
+    s_roster.rdp_dither   = g_d64_opts.rdp_dither <= 2u ? g_d64_opts.rdp_dither : 0u;
+    s_roster.rdp_aa       = g_d64_opts.rdp_aa ? 1u : 0u;
+    s_roster.fog_on       = g_d64_opts.fog_on ? 1u : 0u;
+    s_roster.widescreen   = g_d64_opts.widescreen ? 1u : 0u;
+    s_roster.decals_on    = g_d64_opts.decals_on ? 1u : 0u;
+    s_roster.emissive_on  = g_d64_opts.emissive_on ? 1u : 0u;
+    s_roster.pip_mode     = g_d64_opts.pip_mode <= 2u ? g_d64_opts.pip_mode : 1u;
+    s_roster.display_mode = display_mode < SYS_DISPLAY_MODES ? display_mode : 0u;
     d64_gpu_set_filter(g_d64_opts.tex_filter);
+    d64_gpu_set_dither(g_d64_opts.rdp_dither);
+    d64_gpu_set_aa(g_d64_opts.rdp_aa);
+    d64_gpu_set_fog(g_d64_opts.fog_on);
     {
         d64_game_state_t *mut = d64_game_state_mut();
         if (mut)
@@ -471,7 +539,7 @@ void d64_save_sync_options(uint8_t display_mode)
 
 uint8_t d64_save_saved_display_mode(void)
 {
-    return s_roster.display_mode <= 2u ? s_roster.display_mode : 0u;
+    return s_roster.display_mode < SYS_DISPLAY_MODES ? s_roster.display_mode : 0u;
 }
 
 int d64_save_record_level_clear(uint8_t level_index, uint32_t score, uint16_t kills,

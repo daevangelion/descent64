@@ -79,6 +79,49 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
         return;
     }
 
+    if (sub_mode == 3u) {
+        static const char *mode_names[SYS_DISPLAY_MODES] = {
+            "320X240", "640X240", "640X400", "320X240 32B"
+        };
+        static const char *vi_names[3]     = { "OFF", "DEDITHER", "AA+DEDITHER" };
+        static const char *dither_names[3] = { "OFF", "BAYER", "MAGIC" };
+        static const char *pip_names[3]    = { "OFF", "GUIDED", "REAR+GUIDED" };
+        static const char *labels[10] = {
+            "RESOLUTION", "ASPECT", "TEX FILTER", "VI FILTER", "RDP DITHER",
+            "RDP AA", "DEPTH FOG", "BLAST DECALS", "EMISSIVE GLOW", "PIP CAMERA"
+        };
+        const char *vals[10];
+        vals[0] = sys_display_modes() > 1u
+                      ? mode_names[sys_display_mode() % SYS_DISPLAY_MODES]
+                      : "320X240 (4MB)";
+        vals[1] = g_d64_opts.widescreen ? "16:9" : "4:3";
+        vals[2] = g_d64_opts.tex_filter ? "BILINEAR" : "POINT";
+        vals[3] = vi_names[g_d64_opts.vi_filter % 3u];
+        vals[4] = dither_names[g_d64_opts.rdp_dither % 3u];
+        vals[5] = g_d64_opts.rdp_aa ? "REDUCED" : "OFF";
+        vals[6] = g_d64_opts.fog_on ? "ON" : "OFF";
+        vals[7] = g_d64_opts.decals_on ? "ON" : "OFF";
+        vals[8] = g_d64_opts.emissive_on ? "ON" : "OFF";
+        vals[9] = pip_names[g_d64_opts.pip_mode % 3u];
+
+        d64_gpu_2d_fill(34, 22, 252, 196, 0x1085u);
+        d64_gpu_2d_fill(34, 22, 252, 2, 0x5295u);
+        d64_gpu_2d_fill(34, 216, 252, 2, 0x0001u);
+        d64_gpu_2d_fill(34, 22, 2, 196, 0x5295u);
+        d64_gpu_2d_fill(284, 22, 2, 196, 0x0001u);
+        d64_font_draw_centered(160, 30, 1, 0xffe1u, "VIDEO & RENDER");
+
+        for (uint8_t i = 0u; i < 10u; ++i) {
+            uint16_t col = (i == slot_cursor) ? 0xffe1u : 0xdedbu;
+            int y = 46 + (int)i * 15;
+            d64_snprintf(buf, sizeof(buf), "%s %s: %s",
+                         (i == slot_cursor) ? ">" : " ", labels[i], vals[i]);
+            d64_font_draw(46, y, 1, col, buf);
+        }
+        d64_font_draw_centered(160, 200, 1, 0x8c71u, "L/R/A: CHANGE   B: BACK");
+        return;
+    }
+
     int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
     const d64_game_state_t *pgs = d64_game_state();
     int box_y = is_d2 ? 14 : 22;
@@ -107,8 +150,8 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
     d64_font_draw(84, y0 + 6 * step, 1, cursor == 6 ? 0xffe1u : 0xdedbu, buf);
     d64_snprintf(buf, sizeof(buf), "%s INVERT PITCH: %s", cursor == 7 ? ">" : " ", g_d64_opts.invert_pitch ? "YES" : "NO");
     d64_font_draw(84, y0 + 7 * step, 1, cursor == 7 ? 0xffe1u : 0xdedbu, buf);
-    d64_snprintf(buf, sizeof(buf), "%s TEX FILTER: %s", cursor == 8 ? ">" : " ", g_d64_opts.tex_filter ? "BILINEAR" : "POINT");
-    d64_font_draw(84, y0 + 8 * step, 1, cursor == 8 ? 0xffe1u : 0xdedbu, buf);
+    d64_font_draw(84, y0 + 8 * step, 1, cursor == 8 ? 0x07ffu : 0xdedbu,
+                  cursor == 8 ? "> VIDEO & RENDER" : "  VIDEO & RENDER");
     if (is_d2) {
         const d64_ship_t *p0 = pgs ? &pgs->players[0] : NULL;
         const char *hl_st = (p0 && (p0->d2_flags & D64_D2_HEADLIGHT))
@@ -792,6 +835,22 @@ static void run_selftest(void)
                    (unsigned long)st_hi.vis_segs, (unsigned long)st_hi.gpu.triangles,
                    (unsigned long)st_hi.gpu.done_us);
 
+        /* Exercise RSP+RDP depth fog, magic-square dithering, and reduced AA on real hardware. */
+        {
+            d64_render_stats_t st_fx;
+            d64_gpu_set_dither(2u);
+            d64_gpu_set_aa(1);
+            d64_gpu_set_fog(1);
+            d64_render_frame_1p(lvl, gs, &st_fx);
+            d64_gpu_finish();
+            d64_gpu_set_fog(0);
+            d64_gpu_set_aa(0);
+            d64_gpu_set_dither(0u);
+            log_printf("selftest-pak-fx: vis=%lu tris=%lu done_us=%lu\n",
+                       (unsigned long)st_fx.vis_segs, (unsigned long)st_fx.gpu.triangles,
+                       (unsigned long)st_fx.gpu.done_us);
+        }
+
         d64_game_start(lvl, 1u, 2u, 1u);
         for (uint32_t k = 0; k < 15u; ++k)
             d64_game_tick(lvl, NULL, NULL);
@@ -918,6 +977,82 @@ static void launch_selected_level(uint8_t *split_active, const d64_ship_t *carry
     }
 }
 
+static void render_interactive_1p(const d64_level_view_t *lvl, const d64_game_state_t *gs)
+{
+    d64_render_stats_t local;
+    d64_vis_set_t vis;
+    int sw = (int)sys_display_width();
+    int sh = (int)sys_display_height();
+    d64_gpu_viewport_t vp = { 0, 0, (int16_t)sw, (int16_t)sh };
+    uint16_t clear_col;
+    d64_ship_t pip_cam;
+    int pip_kind = 0; /* 0 = none, 1 = GUIDED, 2 = REAR */
+
+    memset(&local, 0, sizeof(local));
+    memset(&vis, 0, sizeof(vis));
+    clear_col = (gs && gs->exit_seq_active &&
+                 (gs->exit_stage == D64_EXIT_OUTSIDE || gs->exit_stage == D64_EXIT_STOPPED))
+                    ? 0x0001u
+                    : 0x0841u;
+
+    if (gs && !gs->exit_seq_active && g_d64_opts.pip_mode >= 1u) {
+        for (unsigned i = 0u; i < D64_MAX_SHOTS; ++i) {
+            const d64_shot_t *shot = &gs->shots[i];
+            if (shot->active && shot->owner == 0u && shot->kind == D64_SHOT_GUIDED) {
+                memset(&pip_cam, 0, sizeof(pip_cam));
+                pip_cam.pos   = shot->pos;
+                pip_cam.seg   = shot->seg;
+                pip_cam.alive = 1u;
+                d64_mat3_from_fwd(&pip_cam.orient, shot->vel);
+                pip_kind = 1;
+                break;
+            }
+        }
+        if (pip_kind == 0 && g_d64_opts.pip_mode == 2u && gs->players[0].alive) {
+            const d64_ship_t *p0 = &gs->players[0];
+            memset(&pip_cam, 0, sizeof(pip_cam));
+            pip_cam.pos      = p0->pos;
+            pip_cam.seg      = p0->seg;
+            pip_cam.alive    = 1u;
+            pip_cam.orient.f = (d64_vec3){ -p0->orient.f.x, -p0->orient.f.y, -p0->orient.f.z };
+            pip_cam.orient.r = (d64_vec3){ -p0->orient.r.x, -p0->orient.r.y, -p0->orient.r.z };
+            pip_cam.orient.u = p0->orient.u;
+            pip_kind = 2;
+        }
+    }
+
+    d64_gpu_frame_begin(clear_col, 1);
+    d64_render_view(lvl, gs, 0u, &vp, &vis);
+    local.vis_segs = vis.count;
+    local.portals_culled = vis.portals_culled;
+
+    if (pip_kind != 0) {
+        d64_gpu_viewport_t pip_vp;
+        pip_vp.x = (int16_t)((216 * sw) / (int)D64_WIDTH);
+        pip_vp.y = (int16_t)((22  * sh) / (int)D64_HEIGHT);
+        pip_vp.w = (int16_t)((96  * sw) / (int)D64_WIDTH);
+        pip_vp.h = (int16_t)((64  * sh) / (int)D64_HEIGHT);
+        d64_gpu_clear_rect(216, 22, 96, 64, 0x0001u, 1, 1);
+        d64_render_set_pip_pass(1);
+        d64_render_world_ex(lvl, gs, &pip_cam, &pip_vp, NULL);
+        d64_render_set_pip_pass(0);
+    }
+
+    d64_render_hud_1p(gs, &local);
+
+    if (pip_kind != 0) {
+        uint16_t bcol = (pip_kind == 1) ? 0x2fe9u : 0x07ffu;
+        const char *lbl = (pip_kind == 1) ? "GUIDED" : "REAR";
+        d64_gpu_2d_fill(215, 21, 98, 1, bcol);
+        d64_gpu_2d_fill(215, 86, 98, 1, bcol);
+        d64_gpu_2d_fill(215, 21, 1, 66, bcol);
+        d64_gpu_2d_fill(312, 21, 1, 66, bcol);
+        d64_font_draw(218, 23, 1, bcol, lbl);
+    }
+
+    d64_gpu_frame_end(&local.gpu);
+}
+
 static void leave_level_to_front(uint8_t *split_active, uint32_t front_op)
 {
     d64_gpu_finish();
@@ -945,6 +1080,9 @@ void d64_app_run(int selftest)
     d64_game_init();
     d64_save_init();
     d64_gpu_set_filter(g_d64_opts.tex_filter);
+    d64_gpu_set_dither(g_d64_opts.rdp_dither);
+    d64_gpu_set_aa(g_d64_opts.rdp_aa);
+    d64_gpu_set_fog(g_d64_opts.fog_on);
     d64_music_volume(g_d64_opts.music_on ? 200u : 0u);
 
     const uint8_t *sfx_base = NULL;
@@ -979,15 +1117,18 @@ void d64_app_run(int selftest)
     memset(carry_ships, 0, sizeof(carry_ships));
     pause_msg[0] = '\0';
 
+    if (sys_display_modes() > 1u) {
+        uint8_t saved_dm = d64_save_saved_display_mode();
+        if (saved_dm > 0u && saved_dm < sys_display_modes())
+            sys_display_set(saved_dm);
+    }
+    if (g_d64_opts.vi_filter > 0u)
+        sys_display_set_filter(g_d64_opts.vi_filter);
+
     code_loading_begin();
     code_load("front");
     code_loading_end();
     (void)code_call("front", D64_FRONT_OP_INIT << 16);
-    if (sys_display_modes() > 1u) {
-        uint8_t saved_dm = d64_save_saved_display_mode();
-        if (saved_dm > 0u && saved_dm < sys_display_modes())
-            (void)code_call("front", (D64_FRONT_OP_SETMODE << 16) | (uint32_t)saved_dm);
-    }
 
     uint32_t last_us = sys_time_us();
     uint32_t accum_us = 0;
@@ -1115,6 +1256,74 @@ void d64_app_run(int selftest)
                             }
                         }
                     }
+                } else if (pause_sub == 3u) {
+                    if (p1_pressed & D64_BTN_D_UP)
+                        pause_slot_cursor = (uint8_t)((pause_slot_cursor + 9u) % 10u);
+                    if (p1_pressed & D64_BTN_D_DOWN)
+                        pause_slot_cursor = (uint8_t)((pause_slot_cursor + 1u) % 10u);
+                    if (p1_pressed & D64_BTN_B)
+                        pause_sub = 0u;
+                    if (p1_pressed & (D64_BTN_D_LEFT | D64_BTN_D_RIGHT | D64_BTN_A)) {
+                        int dir = (p1_pressed & D64_BTN_D_LEFT) ? -1 : 1;
+                        int changed = 0;
+                        switch (pause_slot_cursor) {
+                        case 0u:
+                            if (sys_display_modes() > 1u) {
+                                unsigned nm = sys_display_modes();
+                                unsigned cur_m = sys_display_mode();
+                                unsigned next_m = (unsigned)(((int)cur_m + dir + (int)nm) % (int)nm);
+                                sys_display_set(next_m);
+                                g_front.display_mode = (uint8_t)sys_display_mode();
+                                changed = 1;
+                            }
+                            break;
+                        case 1u:
+                            g_d64_opts.widescreen ^= 1u;
+                            changed = 1;
+                            break;
+                        case 2u:
+                            g_d64_opts.tex_filter ^= 1u;
+                            d64_gpu_set_filter(g_d64_opts.tex_filter);
+                            changed = 1;
+                            break;
+                        case 3u:
+                            g_d64_opts.vi_filter = (uint8_t)(((int)g_d64_opts.vi_filter + dir + 3) % 3);
+                            sys_display_set_filter(g_d64_opts.vi_filter);
+                            changed = 1;
+                            break;
+                        case 4u:
+                            g_d64_opts.rdp_dither = (uint8_t)(((int)g_d64_opts.rdp_dither + dir + 3) % 3);
+                            d64_gpu_set_dither(g_d64_opts.rdp_dither);
+                            changed = 1;
+                            break;
+                        case 5u:
+                            g_d64_opts.rdp_aa ^= 1u;
+                            d64_gpu_set_aa(g_d64_opts.rdp_aa);
+                            changed = 1;
+                            break;
+                        case 6u:
+                            g_d64_opts.fog_on ^= 1u;
+                            d64_gpu_set_fog(g_d64_opts.fog_on);
+                            changed = 1;
+                            break;
+                        case 7u:
+                            g_d64_opts.decals_on ^= 1u;
+                            changed = 1;
+                            break;
+                        case 8u:
+                            g_d64_opts.emissive_on ^= 1u;
+                            changed = 1;
+                            break;
+                        case 9u:
+                            g_d64_opts.pip_mode = (uint8_t)(((int)g_d64_opts.pip_mode + dir + 3) % 3);
+                            changed = 1;
+                            break;
+                        default:
+                            break;
+                        }
+                        if (changed)
+                            d64_save_sync_options((uint8_t)sys_display_mode());
+                    }
                 } else {
                     int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
                     uint8_t nitems = is_d2 ? 12u : 10u;
@@ -1132,10 +1341,6 @@ void d64_app_run(int selftest)
                             d64_save_sync_options((uint8_t)sys_display_mode());
                         } else if (pause_cursor == 7u) {
                             g_d64_opts.invert_pitch ^= 1u;
-                            d64_save_sync_options((uint8_t)sys_display_mode());
-                        } else if (pause_cursor == 8u) {
-                            g_d64_opts.tex_filter ^= 1u;
-                            d64_gpu_set_filter(g_d64_opts.tex_filter);
                             d64_save_sync_options((uint8_t)sys_display_mode());
                         }
                     }
@@ -1176,9 +1381,8 @@ void d64_app_run(int selftest)
                             g_d64_opts.invert_pitch ^= 1u;
                             d64_save_sync_options((uint8_t)sys_display_mode());
                         } else if (pause_cursor == 8u) {
-                            g_d64_opts.tex_filter ^= 1u;
-                            d64_gpu_set_filter(g_d64_opts.tex_filter);
-                            d64_save_sync_options((uint8_t)sys_display_mode());
+                            pause_sub = 3u;
+                            pause_slot_cursor = 0u;
                         } else if (is_d2 && pause_cursor == 9u) {
                             d64_game_state_t *mgs = d64_game_state_mut();
                             if (mgs && (mgs->players[0].d2_flags & D64_D2_HEADLIGHT)) {
@@ -1231,6 +1435,13 @@ void d64_app_run(int selftest)
                                        pause_msg, pause_msg_col);
                 d64_gpu_frame_end(NULL);
                 continue;
+            }
+
+            if (!split_active && !d64_game_state()->exit_seq_active &&
+                (p1.buttons & D64_BTN_L) && (p1_pressed & D64_BTN_C_DOWN)) {
+                g_d64_opts.pip_mode = (g_d64_opts.pip_mode == 2u) ? 1u : 2u;
+                d64_game_notify((g_d64_opts.pip_mode == 2u) ? "REAR VIEW ON" : "REAR VIEW OFF");
+                d64_save_sync_options((uint8_t)sys_display_mode());
             }
 
             uint32_t now = sys_time_us();
@@ -1313,7 +1524,7 @@ void d64_app_run(int selftest)
             if (split_active)
                 d64_render_frame_split(d64_res_level(), gs, NULL);
             else
-                d64_render_frame_1p(d64_res_level(), gs, NULL);
+                render_interactive_1p(d64_res_level(), gs);
         }
     }
 }

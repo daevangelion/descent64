@@ -16,7 +16,7 @@
 
 #define DEPTH_CLEAR   0xfffcu
 #define MODE_FLAT     0x100
-#define MODE_FLAGS    (D64_GPU_CUTOUT | D64_GPU_TRANSLUCENT)
+#define MODE_FLAGS    (D64_GPU_CUTOUT | D64_GPU_TRANSLUCENT | D64_GPU_DECAL)
 #define D64_ZMODE_XLU ((rdpq_zmode_t)2) /* SOM_ZMODE_TRANSPARENT */
 #define SCRATCH_FRAMES 3u
 #define SCRATCH_MAX_VERTS   768u
@@ -43,6 +43,9 @@ static struct {
     int clip_shift;
     int mode;
     int tex_filter;
+    unsigned dither_mode;
+    int aa_on;
+    int fog_on;
     uint8_t xlu_alpha;
     int state_stale;
     int initialized;
@@ -134,6 +137,9 @@ void d64_gpu_init(void)
     }
     sys_heap_boot_pool_end();
     gpu.tex_filter = 1;
+    gpu.dither_mode = 0u;
+    gpu.aa_on = 0;
+    gpu.fog_on = 0;
     gpu.xlu_alpha = 148u;
     gpu.initialized = 1;
     log_printf("gpu: rsp_d3gpu registered overlay=%lu pak_async=%d\n",
@@ -144,6 +150,26 @@ void d64_gpu_set_filter(int bilinear)
 {
     gpu.tex_filter = bilinear ? 1 : 0;
     gpu.mode = -1;
+}
+
+void d64_gpu_set_dither(unsigned mode)
+{
+    gpu.dither_mode = (mode <= 2u) ? mode : 0u;
+    gpu.mode = -1;
+}
+
+void d64_gpu_set_aa(int enabled)
+{
+    gpu.aa_on = enabled ? 1 : 0;
+    gpu.mode = -1;
+}
+
+void d64_gpu_set_fog(int enabled)
+{
+    gpu.fog_on = enabled ? 1 : 0;
+    gpu.mode = -1;
+    gpu.rsp_material_key = UINT32_MAX;
+    gpu.state_stale = 1;
 }
 
 void d64_gpu_set_xlu_alpha(uint8_t alpha)
@@ -159,44 +185,63 @@ static void set_3d_mode(int flags, int flat)
 {
     int mode = flags | (flat ? MODE_FLAT : 0);
     int changed = gpu.mode ^ mode;
+    int need_fog_color_xlu = 0;
+    int need_fog_color_fog = 0;
+
     if (gpu.mode < 0)
         rdpq_set_mode_standard();
     rdpq_mode_begin();
     if (gpu.mode < 0) {
         rdpq_mode_persp(true);
         rdpq_mode_filter(gpu.tex_filter ? FILTER_BILINEAR : FILTER_POINT);
-        rdpq_mode_antialias(AA_NONE);
-        rdpq_mode_dithering(DITHER_NONE_NONE);
+        rdpq_mode_antialias(gpu.aa_on ? AA_REDUCED : AA_NONE);
+        rdpq_mode_dithering(gpu.dither_mode == 1u ? DITHER_BAYER_INVBAYER
+                            : (gpu.dither_mode == 2u ? DITHER_SQUARE_INVSQUARE : DITHER_NONE_NONE));
         rdpq_mode_zbuf(true, true);
         rdpq_mode_zmode(ZMODE_STANDARD);
         rdpq_mode_blender(0);
+        rdpq_mode_fog(0);
         changed = MODE_FLAT | MODE_FLAGS;
     }
-    if (changed & MODE_FLAT)
-        rdpq_mode_tlut(flat ? TLUT_NONE : TLUT_RGBA16);
     if (changed & MODE_FLAT) {
+        rdpq_mode_tlut(flat ? TLUT_NONE : TLUT_RGBA16);
         if (flat)
-            rdpq_mode_combiner(RDPQ_COMBINER1((PRIM, 0, SHADE, 0), (0, 0, 0, SHADE)));
+            rdpq_mode_combiner(RDPQ_COMBINER1((PRIM, 0, SHADE, 0), (0, 0, 0, 1)));
         else
             rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, SHADE, 0), (0, 0, 0, TEX0)));
     }
     if (changed & D64_GPU_CUTOUT)
         rdpq_mode_alphacompare((flags & D64_GPU_CUTOUT) ? 128 : 0);
-    if (changed & D64_GPU_TRANSLUCENT) {
+    if (changed & (D64_GPU_TRANSLUCENT | D64_GPU_DECAL)) {
         if (flags & D64_GPU_TRANSLUCENT) {
             /* 1-cycle constant-alpha blend (NEVER RDPQ_BLENDER_ADDITIVE, which wraps RGB). */
             rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY_CONST);
             rdpq_mode_zbuf(true, false);
-            rdpq_mode_zmode(D64_ZMODE_XLU);
+            rdpq_mode_zmode((flags & D64_GPU_DECAL) ? ZMODE_DECAL : D64_ZMODE_XLU);
+            rdpq_mode_fog(0);
+            need_fog_color_xlu = 1;
         } else {
             rdpq_mode_blender(0);
-            rdpq_mode_zbuf(true, true);
-            rdpq_mode_zmode(ZMODE_STANDARD);
+            if (flags & D64_GPU_DECAL) {
+                rdpq_mode_zbuf(true, false);
+                rdpq_mode_zmode(ZMODE_DECAL);
+            } else {
+                rdpq_mode_zbuf(true, true);
+                rdpq_mode_zmode(ZMODE_STANDARD);
+            }
+            if (gpu.fog_on) {
+                rdpq_mode_fog(RDPQ_FOG_STANDARD);
+                need_fog_color_fog = 1;
+            } else {
+                rdpq_mode_fog(0);
+            }
         }
     }
     rdpq_mode_end();
-    if ((changed & D64_GPU_TRANSLUCENT) && (flags & D64_GPU_TRANSLUCENT))
+    if (need_fog_color_xlu)
         rdpq_set_fog_color(RGBA32(0, 0, 0, gpu.xlu_alpha));
+    else if (need_fog_color_fog)
+        rdpq_set_fog_color(RGBA32(4, 6, 10, 255));
     gpu.mode = mode;
 }
 
@@ -249,8 +294,8 @@ static void push_material_rsp_state(void)
 {
     const d64_gpu_material_t *mat = &gpu.material;
     uint16_t half[SS2GPU_MATERIAL_VECS][4];
-    uint32_t dims = mat->texels ? (((uint32_t)mat->width << 16) | ((uint32_t)mat->height << 1)) : 0u;
-    uint32_t key = dims | ((mat->flags & D64_GPU_TWO_SIDED) ? 1u : 0u);
+    uint32_t dims = mat->texels ? (((uint32_t)mat->width << 16) | ((uint32_t)mat->height << 2)) : 0u;
+    uint32_t key = dims | ((mat->flags & D64_GPU_TWO_SIDED) ? 1u : 0u) | (gpu.fog_on ? 2u : 0u);
 
     gpu.state_stale = 0;
     if (key == gpu.rsp_material_key)
@@ -259,7 +304,7 @@ static void push_material_rsp_state(void)
     memset(half, 0, sizeof(half));
     for (unsigned i = 0; i < 4u; ++i)
         half[0][i] = 32767u;
-    half[1][3] = 0x7f80u;
+    half[1][3] = gpu.fog_on ? 0u : 0x7f80u;
     if (mat->texels) {
         half[2][0] = (uint16_t)(mat->width < 32u ? mat->width * 2048u : 0u);
         half[2][1] = (uint16_t)(mat->height < 32u ? mat->height * 2048u : 0u);
@@ -420,11 +465,25 @@ void d64_gpu_set_view(const d64_gpu_view_t *view)
     half[4][2] = (uint16_t)(farq >> 16);
     half[4][3] = (uint16_t)farq;
 
-    /* Dynamic SCALE, GUARD, CENTER for 320x240, 640x240, 640x400, and split screen. */
+    /* Dynamic SCALE, GUARD, CENTER for 320x240, 640x240, 640x400, and split screen.
+     * Unused lane 3 of SCALE holds fog_near (clip-shifted world units) and lane 3 of
+     * CENTER holds fog_scale (0 when fog off). CENTER.e2 stays 0 (added to SLOT_Z!). */
+    uint16_t fog_near_h = 0u, fog_scale_h = 0u;
+    if (gpu.fog_on) {
+        int32_t fn = gpu.clip_shift >= 0 ? (40 << gpu.clip_shift) : (40 >> -gpu.clip_shift);
+        int32_t fs = gpu.clip_shift >= 0 ? (148 >> gpu.clip_shift) : (148 << -gpu.clip_shift);
+        if (fn < 0) fn = 0;
+        if (fn > 32767) fn = 32767;
+        if (fs < 1) fs = 1;
+        if (fs > 32767) fs = 32767;
+        fog_near_h  = (uint16_t)fn;
+        fog_scale_h = (uint16_t)fs;
+    }
+
     half[5][0] = (uint16_t)scale_x;
     half[5][1] = (uint16_t)scale_y;
     half[5][2] = (uint16_t)(int16_t)-8;
-    half[5][3] = 0u;
+    half[5][3] = fog_near_h;
 
     half[6][0] = (uint16_t)guard_x;
     half[6][1] = (uint16_t)guard_y;
@@ -434,7 +493,7 @@ void d64_gpu_set_view(const d64_gpu_view_t *view)
     half[7][0] = (uint16_t)center_x;
     half[7][1] = (uint16_t)center_y;
     half[7][2] = 0u;
-    half[7][3] = 0u;
+    half[7][3] = fog_scale_h;
 
     set_vectors(SS2GPU_CMD_SET_VIEW, SS2GPU_ST_NFI, half, SS2GPU_VIEW_VECS);
     rdpq_set_scissor(vx, vy, vx + vw, vy + vh);

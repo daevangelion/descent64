@@ -740,6 +740,14 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
     g_d64_opts.sfx_on       = 1u;
     g_d64_opts.invert_pitch = 0u;
     g_d64_opts.tex_filter   = 1u;
+    g_d64_opts.vi_filter    = 0u;
+    g_d64_opts.rdp_dither   = 0u;
+    g_d64_opts.rdp_aa       = 0u;
+    g_d64_opts.fog_on       = 0u;
+    g_d64_opts.widescreen   = 0u;
+    g_d64_opts.decals_on    = 1u;
+    g_d64_opts.emissive_on  = 1u;
+    g_d64_opts.pip_mode     = 1u;
     (void)d64_save_delete_pilot(1u);
     d64_save_sync_options(0u);
     (void)d64_save_create_or_rename_pilot(1u, "VIPER");
@@ -755,11 +763,19 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
                  p->best_score_x100[0] == 125u &&
                  p->best_time_sec[0] == 60u);
 
-    /* 3. Toggle invert_pitch=1, music_source=MIDI & tex_filter=0, sync, corrupt newest ping-pong copy CRC32 -> verify failover. */
+    /* 3. Mutate all extended options + display_mode=3, sync, corrupt newest ping-pong copy CRC32 -> verify failover. */
     g_d64_opts.invert_pitch = 1u;
     g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
     g_d64_opts.tex_filter   = 0u;
-    d64_save_sync_options(0u);
+    g_d64_opts.vi_filter    = 2u;
+    g_d64_opts.rdp_dither   = 2u;
+    g_d64_opts.rdp_aa       = 1u;
+    g_d64_opts.fog_on       = 1u;
+    g_d64_opts.widescreen   = 1u;
+    g_d64_opts.decals_on    = 0u;
+    g_d64_opts.emissive_on  = 0u;
+    g_d64_opts.pip_mode     = 2u;
+    d64_save_sync_options(3u);
     {
         uint32_t newest_off = d64_save_last_roster_offset();
         if (sys_save_read(s_corrupt, newest_off + D64_SAVE_ROSTER_SIZE - 4u, 4u) == 0) {
@@ -774,13 +790,30 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
                      p->unlocked_mask == 0x03u &&
                      g_d64_opts.invert_pitch == 0u &&
                      g_d64_opts.music_source == D64_MUSIC_SRC_AUTO &&
-                     g_d64_opts.tex_filter == 1u);
+                     g_d64_opts.tex_filter == 1u &&
+                     g_d64_opts.vi_filter == 0u &&
+                     g_d64_opts.rdp_dither == 0u &&
+                     g_d64_opts.rdp_aa == 0u &&
+                     g_d64_opts.fog_on == 0u &&
+                     g_d64_opts.widescreen == 0u &&
+                     g_d64_opts.decals_on == 1u &&
+                     g_d64_opts.emissive_on == 1u &&
+                     g_d64_opts.pip_mode == 1u &&
+                     d64_save_saved_display_mode() == 0u);
 
-    /* 4. Restore clean "VIPER" + invert_pitch=1 + music_source=SD_MIDI + tex_filter=0 -> reload via d64_save_init() -> verify bit-for-bit. */
+    /* 4. Persist all extended options + display_mode=3 -> reload via d64_save_init() -> verify bit-for-bit. */
     g_d64_opts.invert_pitch = 1u;
     g_d64_opts.music_source = D64_MUSIC_SRC_SD_MIDI;
     g_d64_opts.tex_filter   = 0u;
-    d64_save_sync_options(0u);
+    g_d64_opts.vi_filter    = 2u;
+    g_d64_opts.rdp_dither   = 2u;
+    g_d64_opts.rdp_aa       = 1u;
+    g_d64_opts.fog_on       = 1u;
+    g_d64_opts.widescreen   = 1u;
+    g_d64_opts.decals_on    = 0u;
+    g_d64_opts.emissive_on  = 0u;
+    g_d64_opts.pip_mode     = 2u;
+    d64_save_sync_options(3u);
     d64_save_init();
     p = d64_save_active_pilot();
     int persisted = (p != NULL &&
@@ -788,7 +821,16 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
                      p->unlocked_mask == 0x03u &&
                      g_d64_opts.invert_pitch == 1u &&
                      g_d64_opts.music_source == D64_MUSIC_SRC_SD_MIDI &&
-                     g_d64_opts.tex_filter == 0u);
+                     g_d64_opts.tex_filter == 0u &&
+                     g_d64_opts.vi_filter == 2u &&
+                     g_d64_opts.rdp_dither == 2u &&
+                     g_d64_opts.rdp_aa == 1u &&
+                     g_d64_opts.fog_on == 1u &&
+                     g_d64_opts.widescreen == 1u &&
+                     g_d64_opts.decals_on == 0u &&
+                     g_d64_opts.emissive_on == 0u &&
+                     g_d64_opts.pip_mode == 2u &&
+                     d64_save_saved_display_mode() == 3u);
     failover_ok = recovered && persisted;
 
     /* 5. Mid-level save/load round-trip on Level 1. */
@@ -870,6 +912,14 @@ static int verify_save_and_roster(const d64_level_view_t *lvl)
     g_d64_opts.sfx_on       = 1u;
     g_d64_opts.invert_pitch = 0u;
     g_d64_opts.tex_filter   = 1u;
+    g_d64_opts.vi_filter    = 0u;
+    g_d64_opts.rdp_dither   = 0u;
+    g_d64_opts.rdp_aa       = 0u;
+    g_d64_opts.fog_on       = 0u;
+    g_d64_opts.widescreen   = 0u;
+    g_d64_opts.decals_on    = 1u;
+    g_d64_opts.emissive_on  = 1u;
+    g_d64_opts.pip_mode     = 1u;
     (void)d64_save_select_pilot(0u);
     d64_save_sync_options(0u);
 
@@ -1061,7 +1111,13 @@ static int verify_portal_close_vis(const d64_level_view_t *lvl)
         okb = (fy == 213 * D64_FIX_ONE &&
                (int64_t)fx * vp_brf.w * 240 == (int64_t)fy * vp_brf.h * 320);
 
-        focal_ok = ok1 && ok2 && ok2h && ok4 && okb;
+        g_d64_opts.widescreen = 1u;
+        d64_compute_view_focal(&vp_1p, 320, 240, &fx, &fy);
+        int okws = (fx == (d64_fix)(((int64_t)(213 * D64_FIX_ONE) * 3) / 4) &&
+                    fy == 213 * D64_FIX_ONE);
+        g_d64_opts.widescreen = 0u;
+
+        focal_ok = ok1 && ok2 && ok2h && ok4 && okb && okws;
     }
 
     int ok = close_05_ok && plane_00_ok && oblique_20_ok && multi_ok && focal_ok;
@@ -2493,7 +2549,7 @@ static int verify_d2_gameplay(const d64_level_view_t *lvl)
  * seamless shoot-only hidden doors & tightened bump radius, and full-frame door + sub-tick interp. */
 static int verify_polish_features(const d64_level_view_t *lvl)
 {
-    int dyn_ok = 1, lit_ok = 1, hid_ok = 1, interp_ok = 1;
+    int dyn_ok = 1, lit_ok = 1, hid_ok = 1, interp_ok = 1, decal_ok = 1, pip_ok = 1;
     const d64_manifest_hdr_t *mf = d64_res_manifest();
     unsigned lit_panels = 0u, hid_doors = 0u, max_frames = 0u;
     d64_pad_t idle;
@@ -2643,11 +2699,84 @@ static int verify_polish_features(const d64_level_view_t *lvl)
             if (max_frames <= 5u)
                 interp_ok = 0;
         }
+
+        /* 5. Wall blast scorch decals: verify wall hit spawned active decal, renders, & decays cleanly. */
+        {
+            int found = -1;
+            for (unsigned di = 0u; di < D64_MAX_DECALS; ++di) {
+                const d64_decal_t *dc = &mut->decals[di];
+                if (dc->active && dc->ttl > 0u &&
+                    (dc->normal[0] != 0 || dc->normal[1] != 0 || dc->normal[2] != 0)) {
+                    found = (int)di;
+                    break;
+                }
+            }
+            if (found < 0) {
+                decal_ok = 0;
+            } else {
+                uint16_t t0 = mut->decals[found].ttl;
+                d64_render_stats_t st_dc;
+                d64_game_tick(lvl, &idle, NULL);
+                if (!mut->decals[found].active || mut->decals[found].ttl >= t0)
+                    decal_ok = 0;
+                p0->seg = mut->decals[found].seg;
+                d64_render_frame_1p(lvl, mut, &st_dc);
+                if (st_dc.gpu.triangles < 4u)
+                    decal_ok = 0;
+                mut->decals[found].ttl = 1u;
+                d64_game_tick(lvl, &idle, NULL);
+                if (mut->decals[found].active != 0u)
+                    decal_ok = 0;
+            }
+        }
+
+        /* 6. Live 3D PIP camera: rear-view sub-viewport with 24-seg cap & zero heap allocs. */
+        {
+            int sw = (int)sys_display_width();
+            int sh = (int)sys_display_height();
+            d64_gpu_viewport_t full_vp = { 0, 0, (int16_t)sw, (int16_t)sh };
+            d64_gpu_viewport_t pip_vp;
+            d64_ship_t pip_cam;
+            d64_vis_set_t pip_vis;
+            d64_gpu_counts_t pip_cnt;
+
+            p0->seg      = lvl->hdr->spawn_seg;
+            p0->pos      = (d64_vec3){ lvl->hdr->spawn_pos[0], lvl->hdr->spawn_pos[1], lvl->hdr->spawn_pos[2] };
+            p0->orient.r = (d64_vec3){ lvl->hdr->spawn_orient[0], lvl->hdr->spawn_orient[1], lvl->hdr->spawn_orient[2] };
+            p0->orient.u = (d64_vec3){ lvl->hdr->spawn_orient[3], lvl->hdr->spawn_orient[4], lvl->hdr->spawn_orient[5] };
+            p0->orient.f = (d64_vec3){ lvl->hdr->spawn_orient[6], lvl->hdr->spawn_orient[7], lvl->hdr->spawn_orient[8] };
+            d64_mat3_orthonormalize(&p0->orient);
+
+            memset(&pip_cam, 0, sizeof(pip_cam));
+            pip_cam.pos      = p0->pos;
+            pip_cam.seg      = p0->seg;
+            pip_cam.alive    = 1u;
+            pip_cam.orient.f = (d64_vec3){ -p0->orient.f.x, -p0->orient.f.y, -p0->orient.f.z };
+            pip_cam.orient.r = (d64_vec3){ -p0->orient.r.x, -p0->orient.r.y, -p0->orient.r.z };
+            pip_cam.orient.u = p0->orient.u;
+
+            pip_vp.x = (int16_t)((216 * sw) / (int)D64_WIDTH);
+            pip_vp.y = (int16_t)((22  * sh) / (int)D64_HEIGHT);
+            pip_vp.w = (int16_t)((96  * sw) / (int)D64_WIDTH);
+            pip_vp.h = (int16_t)((64  * sh) / (int)D64_HEIGHT);
+
+            memset(&pip_vis, 0, sizeof(pip_vis));
+            memset(&pip_cnt, 0, sizeof(pip_cnt));
+            d64_gpu_frame_begin(0x0841u, 1);
+            d64_render_view(lvl, mut, 0u, &full_vp, NULL);
+            d64_gpu_clear_rect(216, 22, 96, 64, 0x0001u, 1, 1);
+            d64_render_set_pip_pass(1);
+            d64_render_world_ex(lvl, mut, &pip_cam, &pip_vp, &pip_vis);
+            d64_render_set_pip_pass(0);
+            d64_gpu_frame_end(&pip_cnt);
+            if (pip_vis.count < 1u || pip_vis.count > 24u || pip_cnt.triangles < 4u)
+                pip_ok = 0;
+        }
     }
 
-    int ok = dyn_ok && lit_ok && hid_ok && interp_ok;
-    log_printf("selftest-polish: %s (dyn=%d lit=%d hid=%d interp=%d l1_lit_panels=%u l1_hid_doors=%u l1_max_df=%u)\n",
-               ok ? "PASS" : "FAIL", dyn_ok, lit_ok, hid_ok, interp_ok,
+    int ok = dyn_ok && lit_ok && hid_ok && interp_ok && decal_ok && pip_ok;
+    log_printf("selftest-polish: %s (dyn=%d lit=%d hid=%d interp=%d decal=%d pip=%d l1_lit_panels=%u l1_hid_doors=%u l1_max_df=%u)\n",
+               ok ? "PASS" : "FAIL", dyn_ok, lit_ok, hid_ok, interp_ok, decal_ok, pip_ok,
                lit_panels, hid_doors, max_frames);
     return ok;
 }
