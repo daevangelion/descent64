@@ -1025,6 +1025,13 @@ int d64_pig_parse_tables(const d64_pig_t *pig, d64_pig_tables_t *out)
     if (limit < 0x0f13au)
         return -1;
 
+    /* 0. TmapInfo[800] lighting at 0x00648 (stride 26 B: filename[13], flags(1), lighting(4), ...) */
+    for (uint32_t i = 0; i < 800u; ++i) {
+        size_t o = 0x00648u + (size_t)i * 26u;
+        out->tmap_lit[i] = (rd_s32_le(buf + o + 14u) > 0) ? 1u : 0u;
+        out->tmap_destroyed[i] = -1;
+    }
+
     /* 1. Vclip[70] at 0x05980 (stride 82 B) */
     out->nvclips = (uint32_t)D1_VCLIPS;
     for (uint32_t i = 0; i < (uint32_t)D1_VCLIPS; ++i) {
@@ -1283,6 +1290,7 @@ int d64_ham_parse(const uint8_t *buf, size_t len, d64_pig_tables_t *out)
     for (uint32_t i = 0; i < n_textures; ++i) {
         const uint8_t *t = buf + pos;
         out->tmap_flags[i]     = t[0];
+        out->tmap_lit[i]       = (rd_s32_le(t + 4u) > 0) ? 1u : 0u;
         out->tmap_eclip[i]     = rd_s16_le(t + 12u);
         out->tmap_destroyed[i] = rd_s16_le(t + 14u);
         out->tmap_slide_u[i]   = rd_s16_le(t + 16u);
@@ -1945,6 +1953,7 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
         int32_t pending_dest_vclip = -1;
         int32_t pending_dest_eclip = -1;
         double pending_dest_size = 0.0;
+        int pending_hidden = 0;
 
         char buf[1024];
         char *toks[96];
@@ -2011,6 +2020,7 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                     pending_skip = skip;
                     pending_time = 1.0;
                     pending_tmap1 = 0;
+                    pending_hidden = 0;
                     for (int ti = 1; ti < nt; ++ti) {
                         char *eq = strchr(toks[ti], '=');
                         if (!eq) continue;
@@ -2018,6 +2028,8 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                         if (ascii_eq_ci(toks[ti], "clip_num")) pending_clip = (int)strtol(eq, NULL, 10);
                         else if (ascii_eq_ci(toks[ti], "time")) pending_time = strtod(eq, NULL);
                         else if (ascii_eq_ci(toks[ti], "tmap1_flag")) pending_tmap1 = (int)strtol(eq, NULL, 10);
+                        else if (ascii_eq_ci(toks[ti], "hidden_flag") || ascii_eq_ci(toks[ti], "hidden"))
+                            pending_hidden = (int)strtol(eq, NULL, 10);
                     }
                 } else if (ascii_eq_ci(toks[0], "$EFFECTS") || ascii_eq_ci(toks[0], "$WALL_ANIMS")) {
                     sec = SEC_NONE;
@@ -2101,7 +2113,8 @@ int d64_pig_parse_shareware_tables(const d64_hog_t *hog, d64_pig_t *pig, d64_pig
                         int nf = sw_find_abm_frames(pig, toks[0], frms, 20);
                         wa->play_time  = (int32_t)(pending_time * 65536.0 + 0.5);
                         wa->num_frames = (int16_t)nf;
-                        wa->flags      = pending_tmap1 ? (int16_t)D64_PIG_WCF_TMAP1 : 0;
+                        wa->flags      = (int16_t)((pending_tmap1 ? D64_PIG_WCF_TMAP1 : 0) |
+                                                   (pending_hidden ? D64_PIG_WCF_HIDDEN : 0));
                         for (int k = 0; k < nf; ++k) {
                             if (texture_count < 800u) {
                                 uint32_t ti = texture_count++;

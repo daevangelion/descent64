@@ -199,7 +199,7 @@ static void fixup_level_endian(uint8_t *buf)
             dr[i].uv[c][0] = sws16(dr[i].uv[c][0]);
             dr[i].uv[c][1] = sws16(dr[i].uv[c][1]);
         }
-        for (int k = 0; k < 5; ++k)
+        for (unsigned k = 0u; k < D64_DOOR_MAX_FRAMES; ++k)
             dr[i].anim_mats[k] = sw16(dr[i].anim_mats[k]);
     }
 
@@ -584,7 +584,8 @@ static uint32_t load_sprites(void)
     sys_cache_writeback(buf, f.size);
 #endif
     const d64_spr_hdr_t *h = (const d64_spr_hdr_t *)buf;
-    if (h->magic != D64_SPR_MAGIC || h->version != D64_SPR_VERSION)
+    if (h->magic != D64_SPR_MAGIC || h->version != D64_SPR_VERSION ||
+        h->count < D64_SPR_COUNT || h->count > D64_SPR_D2_COUNT)
         return 4u;
     g_res_sprites.hdr = h;
     g_res_sprites.slots = (const d64_spr_slot_t *)(buf + sizeof(*h));

@@ -122,3 +122,20 @@ The entire frontend lives in a 12 KiB (3-page) `tlbcode` unit (`engine/ui/front.
 - **Bottom-center**: `P1 SH:<shields> EN:<energy> L:<lives>`.
 - **Bottom-right**: Active primary + secondary weapon readout (e.g. `LSR1Q CNC:3`, `VLC:100 HMG:4`), yellow Energy bar (`0..100+`).
 - **2P Split-Screen (`split` TLB unit)**: renders two stacked viewports (`y = 0..H/2`, `y = H/2..H`), each with its own `d64_render_hud_player_strip` (`P1` / `P2`).
+
+
+## Descent 2 Briefing Screens (`end01.pcx`, `intro.txb`, `robot.txb`, `end.txb`)
+
+- **Authentic 320×200 Backdrops**:
+  - Descent 2 does not ship D1's `brief01..03.pcx` or planet PCXs; `statback.pcx` is `64×64` and `map.pcx` is `320×400`.
+  - Fall back `D64_UI_BRIEF1`, `D64_UI_BRIEF2`, `D64_UI_BRIEF3`, `D64_UI_MOON1`, `D64_UI_VENUS1`, and `D64_UI_MERC1` to Descent 2's authentic `320×200` PTMC CRT briefing monitor backdrop **`end01.pcx`** (referenced by `$D1 end01.pcx` / `$Zend01.pcx` throughout `robot.txb`) so zero synthetic checkerboards appear.
+- **Exact `$S<num>` Screen Delimiter Matching**:
+  - When locating `$S<num>` in a decoded `.txb` script, require the character immediately following the digits to be a line/word delimiter (`\r`, `\n`, `' '`, `\t`, or end-of-buffer) so `$S1` never falsely matches `$S10`, `$S11`, `$S13`, or `$S17`.
+- **Tab Expansion & Layout**:
+  - Expand `\t` tab characters to spaces during wrapping so `Size:\t\t1 meter` and `Est. Armament:\tNone` render cleanly in the bitmap font.
+  - For D2 `robot.txb` pages (which display a 3D spinning robot on the right at `x = 196..304, y = 62..170`), wrap text inside the left CRT column (`box_x = 18`, `box_y = 26`, `cols = 29`, `maxl = 15`) so text never overlaps the 3D robot viewport.
+  - For D2 `intro.txb` and `end.txb` dialogue pages (no 3D robot), wrap text cleanly inside the CRT interior (`box_x = 18`, `box_y = 26`, `cols = 45`, `maxl = 14`).
+- **All 23 D2 `robot.txb` Pages & `$R<A..Y>` 3D Robot Mapping**:
+  - Emit all pages per `$S<lvl>` screen (`max_pages = 6`, not `2`) so all 23 robot showcase pages across Levels `1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 17, 21` are included (`6 intro + 23 robot + 4 credits + 4 ending = 37` pages `<= D64_BRF_MAX_PAGES`).
+  - Map Descent 2 alphabetic `$R<letter>` codes (case-insensitive) directly to their `DESCENT2.HAM` `robot_id`:
+    - `A -> 24` (BPER Bot), `B -> 25` (Smelter), `D -> 26` (ICE Spindle), `E -> 27` (Bulk Destroyer), `F -> 28` (TRN Racer), `G -> 29` (Fox Attack Bot), `H -> 30` (Sidearm), `I -> 51` (LOU Guard), `J -> 33` (Guide-Bot), `K -> 36` (ITSC), `L -> 49` (Omega Defense Spawn), `M -> 38` (ITD), `N -> 37` (PEST), `O -> 50` (Sidearm Modula), `P -> 39` (PIG), `Q -> 63` (Spawn), `R -> 40` (Diamond Claw 2nd Gen), `S -> 43` (Seeker), `T -> 42` (Bandit / Thief-Bot), `U -> 44` (E-Bandit), `W -> 47` (Boarshead), `X -> 48` (Spider), `Y -> 41` (Red Hornet).

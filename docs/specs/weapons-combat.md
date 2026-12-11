@@ -158,3 +158,20 @@ Collection radius is `11` world units around the player ship. Every collection e
     clamping each RGB channel independently to `[0, 255]`.
   - Apply the same warm brightness boost to doors and robots whose centers lie within `72` world units of an active flare (modulating/brightening their lighting or tint toward warm white-amber).
 - **Flare Visual**: Keep the 3D flare polymodel (`D64_MESH_FLARE`) plus a flickering warm translucent halo billboard scaled by `intens` so stuck flares clearly glow against dark walls.
+
+
+## Dynamic Colored Weapon & Explosion Point Lighting
+
+- **Generalized 8-Light Pool (`d64_dyn_light_t`)**:
+  - Generalize the per-frame dynamic point-light pool in `engine/render/render.c` from flares-only to up to `8` colored dynamic lights (`int16_t x, y, z; uint8_t r, g, b, radius;`), gathered in priority order:
+    1. **Active Flares** (`D64_SHOT_FLARE`): warm flickering amber-gold (`r=255, g=200, b=100`, `radius=72`, 30-tick linear fade).
+    2. **Active Explosions** (`gs->fx[]` with `size >= 10u`): bright orange-white blast flash (`r=255, g=176, b=84`, `radius=84`, intensity scaled linearly by `ttl / max_ttl`).
+    3. **Glowing Player & Enemy Projectiles** (`gs->shots[]`, excluding `D64_SHOT_VULCAN` / `D64_SHOT_PROX` / `D64_SHOT_SMART_MINE` and prioritizing shots closest to the camera):
+       - Lasers (`D64_SHOT_LASER`): L1/W24 warm red-orange `(255, 96, 48)`, L2 magenta `(240, 80, 220)`, L3/W43 cyan-blue `(80, 175, 255)`, L4/W41 vivid green `(80, 240, 110)`, L5 bright green-cyan `(80, 255, 200)`, L6 electric cyan `(120, 240, 255)`, `radius=44`.
+       - Plasma / Smart Plasma: bright lime-green `(96, 255, 110)`, `radius=52`.
+       - Fusion: intense violet `(210, 85, 255)`, `radius=56`.
+       - Spreadfire / Helix: cyan-teal `(85, 225, 255)`, `radius=44`.
+       - Phoenix: fiery orange `(255, 135, 48)`, `radius=52`.
+       - Missiles (Concussion/Homing/Smart/Mega/Flash/Guided/Mercury/Earthshaker/Shaker-Sub): warm rocket glow `(255, 170, 72)`, `radius=48`.
+       - Robot energy blobs: warm amber/red `(255, 120, 72)` or blue-purple `(160, 110, 255)` for Phase/Omega (`W47/48/49/56/60`), `radius=40`.
+  - Apply the same per-vertex distance falloff (`d < radius`, `w = (radius - d) / radius`) to visible segment walls, nearby doors, and nearby robots, keeping static geometry on the zero-overhead unlit fast path when no dynamic light overlaps the segment sphere.

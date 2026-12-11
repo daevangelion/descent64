@@ -328,3 +328,28 @@ Because the N64 RDP edge walker always rasterizes triangles top-to-bottom starti
    - **Blocking-portal hit check (`s->portal[]`)**: Check blocking portals (`d64_door_blocks(gs, pt->door_idx)` and `plane_dist_q14(pt->plane_n, pt->plane_d, sh->pos) < 0`) for **BOTH** player shots AND robot shots inside the projectile substep loop!
      - On a player shot hitting a blocking portal: first run `check_shot_hit_side(lvl, sh->seg, pt->side, prev_pos, sh->owner)` (handles `WALL_CLOSED` shootable switches like `d2leva-4` `0:2` and swaps `dr->material_id = tr->dest_mat`!). Then handle forcefield bounce, blastable wall damage, or `try_open_door()`!
    - **Preserve `dr->wall_type`, `trig_disabled[]`, and `panel_broken[]` in Save/Load (`d64_game_save_pack` / `unpack`)**: pack `dr->wall_type` into the top 4 bits of door bytes `[2..3]` (`hp` in low 12 bits), pack `trig_disabled[0..63]` (64 bits = 8 bytes) in save header bytes `[48..55]`, and `panel_broken[0..11]` across `[20..23]` + `[56..63]`, preserving the exact 64-byte save header size!
+
+
+## Seamless Shoot-Only Secret Doors (`WCF_HIDDEN` / `D64_DOOR_FLAG_HIDDEN`)
+
+- **Hidden Door Detection**:
+  - `WCF_HIDDEN = 0x08` (`bit 3`) in `WallAnims[clip_num].flags` marks concealed secret doors in both Descent 1 and Descent 2.
+  - At cook time (`cook_pack.c`), set `D64_DOOR_FLAG_HIDDEN (0x04u)` in `dr->d2_flags` whenever a door's `WallAnim` has `(wa->flags & 0x08u) != 0u`.
+- **Seamless Wall Lighting**:
+  - When baking the closed portal quad for a door with `D64_DOOR_FLAG_HIDDEN`, compute each corner's vertex RGB using the **exact same `uvls[c].l` lighting formula as solid segment walls** (with neutral white `255, 255, 255` base color and NO `lum >= 150` bright floor and NO colored key/door tint) so closed secret doors blend seamlessly into adjacent walls instead of glowing brightly.
+- **Shoot-Only Activation (Zero Proximity Auto-Open)**:
+  - Doors with `D64_DOOR_FLAG_HIDDEN` NEVER auto-open when the player flies nearby; they open ONLY when **shot** by a weapon (or opened by a trigger).
+  - Normal non-hidden `D64_WALL_DOOR` doors tighten proximity bump-open distance from `26` units to `12` units (opening when shot or bumped right at the door face rather than from across the room).
+
+
+## Smooth Full-Frame Door & Sub-Tick Animation Interpolation
+
+- **Full-Frame `WallAnim` Doors (`D64_DOOR_MAX_FRAMES = 12`)**:
+  - Expand `anim_mats[]` in `d64_door_spawn_t` and `d64_door_t` from `5` to `12` frames (`D64_DOOR_MAX_FRAMES = 12u`) so Descent 1 & 2 doors preserve all 100% of their authentic `WallAnim` frames (6–11 frames instead of decimated 5-frame steps).
+  - Map `open_frac` (`0..30`) smoothly across `0..(anim_count - 1)` using sub-tick interpolation (`eff_open_q8 = (open_frac << 8) + (state == 1 ? +interp_q8 : (state == 3 ? -interp_q8 : 0))`).
+- **Sub-Tick 60 FPS Render Interpolation (`d64_render_set_interp(uint8_t q8)`)**:
+  - In `engine/core/app.c`'s interactive loop, pass `interp_q8 = (uint8_t)((accum_us * 256u) / D64_TICK_US)` (`0..255`; `0` in deterministic selftest so frame hashes remain bit-exact) to the renderer:
+    - **Doors**: interpolate `open_frac` across all `anim_count` frames (`<= 12`).
+    - **Robot Joint Animations**: advance `anim_t` smoothly between 30 Hz ticks (`min(255, anim_t + ((step * interp_q8) >> 8))`) so articulated robot arms/turrets/legs swing smoothly at up to 60 FPS.
+    - **Sliding Wall & Forcefield UVs**: compute UV offsets from `(tick << 8) + interp_q8` (`>> 8`) so lava, water, and forcefields scroll smoothly at 60 FPS.
+    - **Flying Projectiles & Tumbling Debris**: extrapolate non-stuck projectile positions by `(vel / 30) * interp_q8 >> 8` and advance explosion/sprite frames cleanly across sub-ticks.

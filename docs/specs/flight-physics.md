@@ -87,3 +87,14 @@ Descent mines frequently contain slanted, beveled, or slightly non-planar 6-side
   - Evaluate `nb_score = seg_min_plane_dist(lvl, pt->neighbor_seg, pos)` and pick the open neighbor with the **highest** `nb_score` that strictly improves on `cur_score` (`nb_score > cur_score`).
   - Stop immediately when no open neighbor improves containment score.
 - Because `seg_min_plane_dist` strictly increases on every hop, `track_segment()` is guaranteed oscillation-free and never jumps prematurely across a slanted infinite portal plane into a segment the craft has not entered.
+
+
+## Portal Symmetry & Monster-Closet Anti-Clipping
+
+- **Symmetric Two-Sided Portal Wall Binding**:
+  - At cook time, every portal between segments `(si, ch)` MUST bind `pt->door_idx` whenever any cooked door/wall connects `{si, ch}` in either direction, even if only one side of the segment pair carried a non-empty `wall_num` in the `.rdl`/`.rl2` file. This eliminates one-way "roach motel" walls where a player could fly into a monster closet from the open side and be trapped by the closed side.
+- **Collision-Before-Transition & Tunneling Guard**:
+  - During each substep of `step_ship_motion()`, run `collide_sphere_segment()` against the starting segment `prev_seg` *before* calling `track_segment_log()`, and if `sh->seg` changes after `track_segment_log()`, run `collide_sphere_segment()` on the new segment as well.
+  - Inside `collide_sphere_segment()`, whenever `prev_q14 >= 0` (the ship started on the valid interior side of a solid wall or blocking door plane) and `dist_q14 < radius_q14`, always push the ship back out to `>= radius_q14` regardless of how far negative `dist_q14` went (preventing high-speed / Afterburner tunneling through thin monster-closet walls).
+- **Continuous Door-Closing Obstruction Check**:
+  - While a door is closing (`dr->state == 3u`), check `door_obstructed(dr, 16)` on *every* tick (not just `open_frac == 15u`) and immediately reverse to `dr->state = 1u` if a player or robot occupies the doorway.

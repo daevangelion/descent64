@@ -66,33 +66,89 @@ static int parse_game_track_num(const char *lc, uint32_t *out_num)
     }
 }
 
-static uint32_t build_sd_dirs(const char *dirs[2])
+static int try_open_sd_path(const char *path, int loop)
+{
+    if (sys_sd_music_open(path, D64_MUSIC_RATE, loop) == 0) {
+        log_printf("sd_music: streaming %s\n", path);
+        return 0;
+    }
+    return -1;
+}
+
+static int try_open_sd_dir_song(const char *dir, const char *lc, const char *alt_lc, int loop)
+{
+    char path[96];
+    if (lc && lc[0]) {
+        d64_snprintf(path, sizeof(path), "%s%s.wav", dir, lc);
+        if (try_open_sd_path(path, loop) == 0)
+            return 0;
+    }
+    if (alt_lc && alt_lc[0]) {
+        d64_snprintf(path, sizeof(path), "%s%s.wav", dir, alt_lc);
+        if (try_open_sd_path(path, loop) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+static int try_open_sd_dir_track(const char *dir, uint32_t track_num, int loop)
+{
+    char path[96];
+    if (track_num == 0u)
+        return -1;
+    d64_snprintf(path, sizeof(path), "%strack%02u.wav", dir, (unsigned)track_num);
+    return try_open_sd_path(path, loop);
+}
+
+static int try_open_sd_song_ex(const char *lc, const char *alt_lc, uint32_t track_num, int loop)
 {
     uint32_t flags = d64_res_manifest()->flags;
-    if (flags & D64_GAME_FLAG_D2) {
-        dirs[0] = "0:/descent64/music/d2/";
-        dirs[1] = "0:/descent64/music/";
-        return 2u;
+    int is_d2 = (flags & D64_GAME_FLAG_D2) != 0u;
+    int is_d1 = (flags & D64_GAME_FLAG_D1) != 0u;
+
+    if (!g_d64_opts.music_on || g_d64_opts.music_source == D64_MUSIC_SRC_MIDI ||
+        !sys_sd_music_present() || !lc || !lc[0])
+        return -1;
+
+    if (g_d64_opts.music_source == D64_MUSIC_SRC_SD_MIDI) {
+        if (is_d2) {
+            if (try_open_sd_dir_song("0:/descent64/music/d2_midi/", lc, alt_lc, loop) == 0)
+                return 0;
+        } else if (is_d1) {
+            if (try_open_sd_dir_song("0:/descent64/music/d1/", lc, alt_lc, loop) == 0)
+                return 0;
+        }
+        return try_open_sd_dir_song("0:/descent64/music/", lc, alt_lc, loop);
     }
-    if (flags & D64_GAME_FLAG_D1) {
-        dirs[0] = "0:/descent64/music/d1/";
-        dirs[1] = "0:/descent64/music/";
-        return 2u;
+
+    if (is_d2) {
+        if (try_open_sd_dir_track("0:/descent64/music/d2/", track_num, loop) == 0)
+            return 0;
+        if (try_open_sd_dir_song("0:/descent64/music/d2/", lc, alt_lc, loop) == 0)
+            return 0;
+        if (try_open_sd_dir_song("0:/descent64/music/d2_midi/", lc, alt_lc, loop) == 0)
+            return 0;
+        if (try_open_sd_dir_song("0:/descent64/music/", lc, alt_lc, loop) == 0)
+            return 0;
+        return try_open_sd_dir_track("0:/descent64/music/", track_num, loop);
     }
-    dirs[0] = "0:/descent64/music/";
-    return 1u;
+    if (is_d1) {
+        if (try_open_sd_dir_song("0:/descent64/music/d1/", lc, alt_lc, loop) == 0)
+            return 0;
+        if (try_open_sd_dir_track("0:/descent64/music/d1/", track_num, loop) == 0)
+            return 0;
+    }
+    if (try_open_sd_dir_song("0:/descent64/music/", lc, alt_lc, loop) == 0)
+        return 0;
+    return try_open_sd_dir_track("0:/descent64/music/", track_num, loop);
 }
 
 static int try_open_sd_song(const char *lc, int loop)
 {
-    const char *dirs[2];
-    uint32_t ndirs;
     uint32_t flags = d64_res_manifest()->flags;
     uint32_t track_num = 0u;
-    char path[96];
 
-    if (!g_d64_opts.music_on || g_d64_opts.music_source == D64_MUSIC_SRC_MIDI ||
-        !sys_sd_music_present() || !lc || !lc[0])
+    if (!lc || !lc[0])
         return -1;
 
     /* Determine optional Redbook track alias (track02..track24.wav). */
@@ -111,23 +167,7 @@ static int try_open_sd_song(const char *lc, int loop)
             track_num = gn + 2u;
         }
     }
-
-    ndirs = build_sd_dirs(dirs);
-    for (uint32_t d = 0u; d < ndirs; ++d) {
-        d64_snprintf(path, sizeof(path), "%s%s.wav", dirs[d], lc);
-        if (sys_sd_music_open(path, D64_MUSIC_RATE, loop) == 0) {
-            log_printf("sd_music: streaming %s\n", path);
-            return 0;
-        }
-        if (track_num != 0u) {
-            d64_snprintf(path, sizeof(path), "%strack%02u.wav", dirs[d], (unsigned)track_num);
-            if (sys_sd_music_open(path, D64_MUSIC_RATE, loop) == 0) {
-                log_printf("sd_music: streaming %s\n", path);
-                return 0;
-            }
-        }
-    }
-    return -1;
+    return try_open_sd_song_ex(lc, NULL, track_num, loop);
 }
 
 void d64_music_init(void)
@@ -193,7 +233,7 @@ int d64_music_play(const char *song_name, int loop, int restart)
         return 0;
     }
     if (!restart && g_cur_song[0] && strcmp(g_cur_song, lc) == 0 &&
-        (g_sd_active ? (g_d64_opts.music_source == D64_MUSIC_SRC_AUTO && sys_sd_music_active())
+        (g_sd_active ? (g_d64_opts.music_source != D64_MUSIC_SRC_MIDI && sys_sd_music_active())
                      : g_midi_ready)) {
         return 0;
     }
@@ -237,40 +277,25 @@ int d64_music_play_level(uint32_t level_idx)
         return 0;
     }
 
-    if (g_d64_opts.music_source == D64_MUSIC_SRC_AUTO && sys_sd_music_present()) {
-        const char *dirs[2];
-        uint32_t ndirs = build_sd_dirs(dirs);
-        uint32_t gn = (level_idx % 22u) + 1u;
-        uint32_t tn = (flags & D64_GAME_FLAG_D2)
-                          ? ((level_idx % 7u) + 3u)
-                          : ((flags & D64_GAME_FLAG_D1) ? ((level_idx % 22u) + 3u) : 0u);
-        char path[96];
-
-        for (uint32_t d = 0u; d < ndirs; ++d) {
-            d64_snprintf(path, sizeof(path), "%sgame%02u.wav", dirs[d], (unsigned)gn);
-            if (sys_sd_music_open(path, D64_MUSIC_RATE, 1) == 0) {
-                if (g_midi_ready)
-                    n64midi_stop(&g_midi);
-                g_sd_active = 1;
-                g_cur_loop = 1;
-                d64_snprintf(g_cur_song, sizeof(g_cur_song), "GAME%02u",
-                             (unsigned)((level_idx % 7u) + 1u));
-                log_printf("sd_music: streaming %s\n", path);
-                return 0;
-            }
-            if (tn != 0u) {
-                d64_snprintf(path, sizeof(path), "%strack%02u.wav", dirs[d], (unsigned)tn);
-                if (sys_sd_music_open(path, D64_MUSIC_RATE, 1) == 0) {
-                    if (g_midi_ready)
-                        n64midi_stop(&g_midi);
-                    g_sd_active = 1;
-                    g_cur_loop = 1;
-                    d64_snprintf(g_cur_song, sizeof(g_cur_song), "GAME%02u",
-                                 (unsigned)((level_idx % 7u) + 1u));
-                    log_printf("sd_music: streaming %s\n", path);
-                    return 0;
-                }
-            }
+    {
+        char lc[16], alt_lc[16];
+        uint32_t gn  = (level_idx % 22u) + 1u;
+        uint32_t gn4 = (level_idx % 4u) + 1u;
+        uint32_t tn  = (flags & D64_GAME_FLAG_D2)
+                           ? ((level_idx % 7u) + 3u)
+                           : ((flags & D64_GAME_FLAG_D1) ? ((level_idx % 22u) + 3u) : 0u);
+        d64_snprintf(lc, sizeof(lc), "game%02u", (unsigned)gn);
+        alt_lc[0] = '\0';
+        if ((flags & D64_GAME_FLAG_D2) && gn != gn4)
+            d64_snprintf(alt_lc, sizeof(alt_lc), "game%02u", (unsigned)gn4);
+        if (try_open_sd_song_ex(lc, alt_lc[0] ? alt_lc : NULL, tn, 1) == 0) {
+            if (g_midi_ready)
+                n64midi_stop(&g_midi);
+            g_sd_active = 1;
+            g_cur_loop = 1;
+            d64_snprintf(g_cur_song, sizeof(g_cur_song), "GAME%02u",
+                         (unsigned)((level_idx % 7u) + 1u));
+            return 0;
         }
     }
 
@@ -334,7 +359,7 @@ void d64_music_apply_options(void)
             n64midi_stop(&g_midi);
         return;
     }
-    if (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI && g_sd_active) {
+    if (g_sd_active && (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI || g_last_valid)) {
         sys_sd_music_close();
         g_sd_active = 0;
     }
@@ -346,6 +371,43 @@ void d64_music_apply_options(void)
         if (d64_music_play(g_last_song_name, g_last_loop, 1) != 0 && g_midi_ready)
             (void)n64midi_play_index(&g_midi, 0u, g_last_loop, 1);
     }
+}
+
+void d64_music_cycle_mode(int dir)
+{
+    int st = !g_d64_opts.music_on
+                 ? 3
+                 : (g_d64_opts.music_source == D64_MUSIC_SRC_SD_MIDI
+                        ? 1
+                        : (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI ? 2 : 0));
+    int ns = (st + dir + 4) % 4;
+    if (ns == 0) {
+        g_d64_opts.music_on     = 1u;
+        g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+    } else if (ns == 1) {
+        g_d64_opts.music_on     = 1u;
+        g_d64_opts.music_source = D64_MUSIC_SRC_SD_MIDI;
+    } else if (ns == 2) {
+        g_d64_opts.music_on     = 1u;
+        g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
+    } else {
+        g_d64_opts.music_on     = 0u;
+        g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
+    }
+    d64_music_apply_options();
+}
+
+const char *d64_music_mode_label(void)
+{
+    if (!g_d64_opts.music_on)
+        return "OFF";
+    if (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI)
+        return "MIDI ONLY";
+    if (g_d64_opts.music_source == D64_MUSIC_SRC_SD_MIDI)
+        return "SD: MIDI WAV";
+    if (d64_res_manifest()->flags & D64_GAME_FLAG_D2)
+        return "SD: REDBOOK";
+    return "AUTO (SD)";
 }
 
 void d64_music_plan(uint32_t frames, uint32_t room, n64midi_job_t *job, uint32_t job_cap)

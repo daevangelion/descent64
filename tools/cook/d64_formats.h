@@ -111,6 +111,7 @@ typedef struct {
 #define D64_PIG_MAX_OBJBMS     D64_MAX_OBJ_BITMAPS
 
 #define D64_PIG_WCF_TMAP1      0x04
+#define D64_PIG_WCF_HIDDEN     0x08
 
 typedef struct {
     int32_t  play_time;
@@ -224,6 +225,7 @@ typedef struct {
     uint32_t            ntmaps;
     uint16_t            tmap_bm[D64_MAX_TMAPS];
     uint8_t             tmap_flags[D64_MAX_TMAPS];
+    uint8_t             tmap_lit[D64_MAX_TMAPS];
     int16_t             tmap_eclip[D64_MAX_TMAPS];
     int16_t             tmap_destroyed[D64_MAX_TMAPS];
     int16_t             tmap_slide_u[D64_MAX_TMAPS];

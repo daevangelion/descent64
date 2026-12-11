@@ -522,21 +522,7 @@ static uint32_t front_update(void)
                 g_front.brf_ver++;
                 changed = 1;
             } else if (g_front.sub_cursor == 1u) {
-                int st = !g_d64_opts.music_on
-                             ? 2
-                             : ((g_d64_opts.music_source == D64_MUSIC_SRC_MIDI) ? 1 : 0);
-                int ns = (st + dir + 3) % 3;
-                if (ns == 0) {
-                    g_d64_opts.music_on     = 1u;
-                    g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
-                } else if (ns == 1) {
-                    g_d64_opts.music_on     = 1u;
-                    g_d64_opts.music_source = D64_MUSIC_SRC_MIDI;
-                } else {
-                    g_d64_opts.music_on     = 0u;
-                    g_d64_opts.music_source = D64_MUSIC_SRC_AUTO;
-                }
-                d64_music_apply_options();
+                d64_music_cycle_mode(dir);
                 changed = 1;
             } else if (g_front.sub_cursor == 2u) {
                 g_d64_opts.sfx_on ^= 1u;
@@ -1009,14 +995,9 @@ static void front_draw(void)
         d64_font_draw_centered(160, 92, 1, g_front.sub_cursor == 0 ? sel_col : unsel_col, row_buf);
 
         {
-            const char *mus_lbl = !g_d64_opts.music_on
-                                      ? "OFF"
-                                      : (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI
-                                             ? "MIDI ONLY"
-                                             : (d64_music_sd_active() ? "SD WAV" : "AUTO (SD)"));
             d64_snprintf(row_buf, sizeof(row_buf),
                          g_front.sub_cursor == 1 ? "< MUSIC: %s >" : "MUSIC: %s",
-                         mus_lbl);
+                         d64_music_mode_label());
             d64_font_draw_centered(160, 110, 1, g_front.sub_cursor == 1 ? sel_col : unsel_col, row_buf);
         }
 

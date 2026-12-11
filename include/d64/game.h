@@ -122,8 +122,9 @@ enum {
 
 /* User music source preference (d64_options_t.music_source). */
 enum {
-    D64_MUSIC_SRC_AUTO = 0u, /* Flashcart SD .WAV if present, else libn64midi GM MIDI */
-    D64_MUSIC_SRC_MIDI = 1u  /* Force libn64midi GM MIDI even when SD tracks exist */
+    D64_MUSIC_SRC_AUTO    = 0u, /* Flashcart SD Redbook/WAV if present, else libn64midi GM MIDI */
+    D64_MUSIC_SRC_MIDI    = 1u, /* Force libn64midi GM MIDI even when SD tracks exist */
+    D64_MUSIC_SRC_SD_MIDI = 2u  /* Flashcart SD pre-rendered MIDI-WAV first, else libn64midi GM MIDI */
 };
 
 /* User gameplay options persisted across levels. */
@@ -131,7 +132,7 @@ typedef struct {
     uint8_t invert_pitch; /* 0=normal, 1=inverted */
     uint8_t music_on;     /* 1=on, 0=muted */
     uint8_t sfx_on;       /* 1=on, 0=muted */
-    uint8_t music_source; /* D64_MUSIC_SRC_AUTO or D64_MUSIC_SRC_MIDI */
+    uint8_t music_source; /* D64_MUSIC_SRC_AUTO, D64_MUSIC_SRC_MIDI, or D64_MUSIC_SRC_SD_MIDI */
 } d64_options_t;
 
 typedef struct {
@@ -337,10 +338,10 @@ typedef struct {
     uint16_t part_idx;     /* 0xFFFF = none, else DLVL parts[] index */
     int16_t  verts[4][3];
     int16_t  uv[4][2];
-    uint16_t anim_mats[5];
+    uint16_t anim_mats[D64_DOOR_MAX_FRAMES];
     uint8_t  anim_count;
     uint8_t  see_through;
-    uint8_t  d2_flags;     /* D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED */
+    uint8_t  d2_flags;     /* D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED | D64_DOOR_FLAG_HIDDEN */
     uint8_t  pad0;
 } d64_door_t;
 

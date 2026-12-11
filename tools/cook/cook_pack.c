@@ -907,8 +907,10 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
     d64_entity_spawn_t  robots[D64_MAX_ROBOTS];
     d64_entity_spawn_t  items[D64_MAX_ITEMS];
     d64_door_spawn_t    doors[D64_MAX_DOORS];
+    uint16_t            door_tmap1[D64_MAX_DOORS];
     uint16_t            door_tmap2[D64_MAX_DOORS];
     uint8_t             door_has_tex[D64_MAX_DOORS];
+    uint8_t             door_clip[D64_MAX_DOORS];
     uint8_t             door_needs_quad[D64_MAX_DOORS];
     d64_matcen_spawn_t  matcens[8];
     d64_panel_t         panels[D64_MAX_PANELS];
@@ -916,8 +918,10 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
     mat_key_t           mats[D64_MAX_MATERIALS];
     uint16_t            nmats = 0;
 
+    memset(door_tmap1, 0, sizeof(door_tmap1));
     memset(door_tmap2, 0, sizeof(door_tmap2));
     memset(door_has_tex, 0, sizeof(door_has_tex));
+    memset(door_clip, 0xff, sizeof(door_clip));
     memset(door_needs_quad, 0, sizeof(door_needs_quad));
     memset(panels, 0, sizeof(panels));
     memset(triggers, 0, sizeof(triggers));
@@ -959,18 +963,18 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 }
             }
 
-            int allow_anim = (!gw || !tbl || gw->clip_num >= tbl->nwall_anims ||
-                              tbl->wall_anims[gw->clip_num].num_frames <= 1);
+            int is_wall_anim = (gw && tbl && gw->clip_num < tbl->nwall_anims &&
+                                tbl->wall_anims[gw->clip_num].num_frames > 1 &&
+                                s->sides[side].has_tex);
             d64_door_spawn_t *dr = NULL;
+            uint16_t cur_di = 0u;
             if (existing >= 0) {
+                cur_di = (uint16_t)existing;
                 dr = &doors[existing];
-                if (dr->anim_count <= 1u &&
+                if (door_clip[existing] == 0xffu &&
                     ((door_tmap2[existing] == 0u && s->sides[side].tmap2 != 0u) ||
                      (!door_has_tex[existing] && s->sides[side].has_tex))) {
-                    dr->material_id = (uint16_t)find_or_add_mat(
-                        mats, &nmats, tbl,
-                        (uint16_t)(s->sides[side].tmap1 & 0x3fffu), s->sides[side].tmap2, allow_anim);
-                    dr->anim_mats[0] = dr->material_id;
+                    door_tmap1[existing] = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
                     door_tmap2[existing] = s->sides[side].tmap2;
                     door_has_tex[existing] = s->sides[side].has_tex;
                     for (int c = 0; c < 4; ++c) {
@@ -1007,6 +1011,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                     if (vz > dmax[2]) dmax[2] = vz;
                 }
                 uint16_t di = ndoors++;
+                cur_di = di;
                 dr = &doors[di];
                 memset(dr, 0, sizeof(*dr));
                 dr->seg0 = si;
@@ -1028,11 +1033,8 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 dr->half_extents[0] = (int16_t)((dmax[0] - dmin[0]) / 2 + 2);
                 dr->half_extents[1] = (int16_t)((dmax[1] - dmin[1]) / 2 + 2);
                 dr->half_extents[2] = (int16_t)((dmax[2] - dmin[2]) / 2 + 2);
-                dr->material_id = (uint16_t)find_or_add_mat(
-                    mats, &nmats, tbl,
-                    (uint16_t)(s->sides[side].tmap1 & 0x3fffu), s->sides[side].tmap2, allow_anim);
-                dr->anim_mats[0] = dr->material_id;
                 dr->anim_count = 1u;
+                door_tmap1[di] = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
                 door_tmap2[di] = s->sides[side].tmap2;
                 door_has_tex[di] = s->sides[side].has_tex;
                 dr->hp = (dr->wall_type == D64_WALL_BLASTABLE) ? 60 : 0;
@@ -1054,34 +1056,19 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 recenter_quad_uv(dr->uv);
             }
 
-            /* Merge wall key flags, locked flags, triggers, WallAnims frames, and reactor control links. */
+            /* Merge wall key flags, locked flags, triggers, WallAnims clip, and reactor control links. */
             if (gw) {
-                if (tbl && gw->clip_num < tbl->nwall_anims &&
-                    tbl->wall_anims[gw->clip_num].num_frames > 1 &&
-                    dr->anim_count <= 1u && s->sides[side].has_tex &&
-                    dr->wall_type != D64_WALL_OPEN && dr->wall_type != D64_WALL_ILLUSION) {
+                if (tbl && gw->clip_num < tbl->nwall_anims) {
                     const d64_pig_wall_anim_t *wa = &tbl->wall_anims[gw->clip_num];
-                    int nf = wa->num_frames;
-                    if (nf > (int)D64_MAX_WCLIP_FRAMES) nf = (int)D64_MAX_WCLIP_FRAMES;
-                    uint16_t base_t1 = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
-                    uint16_t base_t2 = s->sides[side].tmap2;
-                    uint16_t base_rot = (uint16_t)(base_t2 & 0xc000u);
-                    for (unsigned k = 0u; k < 5u; ++k) {
-                        int fi = (int)((k * (unsigned)(nf - 1)) / 4u);
-                        int16_t ftmap = wa->frames[fi];
-                        uint16_t ft1 = base_t1;
-                        uint16_t ft2 = base_t2;
-                        if (ftmap >= 0) {
-                            if (wa->flags & D64_PIG_WCF_TMAP1) {
-                                ft1 = (uint16_t)ftmap;
-                            } else {
-                                ft2 = (uint16_t)(((uint16_t)ftmap & 0x3fffu) | base_rot);
-                            }
-                        }
-                        dr->anim_mats[k] = (uint16_t)find_or_add_mat(mats, &nmats, tbl, ft1, ft2, 0);
+                    if ((wa->flags & D64_PIG_WCF_HIDDEN) != 0)
+                        dr->d2_flags |= D64_DOOR_FLAG_HIDDEN;
+                    if (is_wall_anim && door_clip[cur_di] == 0xffu &&
+                        dr->wall_type != D64_WALL_OPEN && dr->wall_type != D64_WALL_ILLUSION) {
+                        door_clip[cur_di]  = gw->clip_num;
+                        door_tmap1[cur_di] = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
+                        door_tmap2[cur_di] = s->sides[side].tmap2;
+                        door_has_tex[cur_di] = 1u;
                     }
-                    dr->anim_count  = 5u;
-                    dr->material_id = dr->anim_mats[0];
                 }
                 if (gw->keys & D64_RDL_WKEY_BLUE) dr->key_flags |= D64_KEY_BLUE;
                 if (gw->keys & D64_RDL_WKEY_GOLD) dr->key_flags |= D64_KEY_GOLD;
@@ -1235,13 +1222,11 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             uint16_t ch = s->children[side];
             if (ch >= nsegs) continue;
             uint8_t door_idx = 0xffu;
-            if (s->sides[side].wall_num != D64_RDL_WALL_NONE) {
-                for (uint16_t d = 0; d < ndoors; ++d) {
-                    if ((doors[d].seg0 == si && doors[d].seg1 == ch) ||
-                        (doors[d].seg0 == ch && doors[d].seg1 == si)) {
-                        door_idx = (uint8_t)d;
-                        break;
-                    }
+            for (uint16_t d = 0; d < ndoors; ++d) {
+                if ((doors[d].seg0 == si && doors[d].seg1 == ch) ||
+                    (doors[d].seg0 == ch && doors[d].seg1 == si)) {
+                    door_idx = (uint8_t)d;
+                    break;
                 }
             }
             d64_portal_t *pt = &portals[nportals++];
@@ -1286,11 +1271,15 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
          * Destructible display/monitor/switch/light sides get their own dedicated single-quad batch. */
         int side_mat[6];
         int side_dest_tmap[6];
+        uint8_t side_dest_is_t1[6];
+        uint8_t side_dest_lit[6];
         int side_is_switch[6];
         for (int side = 0; side < 6; ++side) {
             uint16_t ch = s->children[side];
             int is_solid = (ch >= nsegs);
             side_dest_tmap[side] = -1;
+            side_dest_is_t1[side] = 0u;
+            side_dest_lit[side] = 0u;
             side_is_switch[side] = 0;
             if (!is_solid) {
                 side_mat[side] = -1;
@@ -1300,7 +1289,22 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             if (s->sides[side].has_tex) {
                 mt1 = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
                 mt2 = s->sides[side].tmap2;
-                side_dest_tmap[side] = find_destructible_dest_tmap(tbl, mt2);
+                int dt = find_destructible_dest_tmap(tbl, mt2);
+                if (dt >= 0) {
+                    uint16_t s2 = (uint16_t)(mt2 & 0x3fffu);
+                    side_dest_tmap[side] = dt;
+                    side_dest_is_t1[side] = 0u;
+                    if (tbl && s2 < D64_MAX_TMAPS && tbl->tmap_lit[s2])
+                        side_dest_lit[side] = 1u;
+                } else {
+                    dt = find_destructible_dest_tmap(tbl, mt1);
+                    if (dt >= 0) {
+                        side_dest_tmap[side] = dt;
+                        side_dest_is_t1[side] = 1u;
+                        if (tbl && mt1 < D64_MAX_TMAPS && tbl->tmap_lit[mt1])
+                            side_dest_lit[side] = 1u;
+                    }
+                }
             }
             if (game && s->sides[side].wall_num != D64_RDL_WALL_NONE &&
                 s->sides[side].wall_num < game->nwalls) {
@@ -1460,9 +1464,15 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 if (is_panel_batch && cand_panels && ncand_panels < max_cand_panels) {
                     uint16_t mt1 = s->sides[s0].has_tex ? (uint16_t)(s->sides[s0].tmap1 & 0x3fffu) : 0u;
                     uint16_t mt2 = s->sides[s0].has_tex ? s->sides[s0].tmap2 : 0u;
-                    uint16_t dest_tmap2 = (uint16_t)(((uint16_t)side_dest_tmap[s0] & 0x3fffu) |
-                                                     (mt2 & 0xc000u));
-                    uint16_t dest_mat = (uint16_t)find_or_add_mat(mats, &nmats, tbl, mt1, dest_tmap2, 0);
+                    uint16_t dest_t1 = mt1;
+                    uint16_t dest_t2 = mt2;
+                    if (side_dest_is_t1[s0]) {
+                        dest_t1 = (uint16_t)(side_dest_tmap[s0] & 0x3fffu);
+                    } else {
+                        dest_t2 = (uint16_t)(((uint16_t)side_dest_tmap[s0] & 0x3fffu) |
+                                             (mt2 & 0xc000u));
+                    }
+                    uint16_t dest_mat = (uint16_t)find_or_add_mat(mats, &nmats, tbl, dest_t1, dest_t2, 0);
                     int32_t pcx = 0, pcy = 0, pcz = 0;
                     for (int c = 0; c < 4; ++c) {
                         int lv = k_side_verts[s0][c];
@@ -1477,6 +1487,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                     cp->p.batch_idx  = batch_idx;
                     cp->p.dest_mat   = dest_mat;
                     cp->p.side       = (uint8_t)s0;
+                    cp->p.flags      = side_dest_lit[s0] ? (uint8_t)D64_PANEL_FLAG_LIGHT : 0u;
                     cp->p.center[0]  = (int16_t)(pcx / 4);
                     cp->p.center[1]  = (int16_t)(pcy / 4);
                     cp->p.center[2]  = (int16_t)(pcz / 4);
@@ -1501,6 +1512,100 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
         cand_panels = NULL;
     }
 
+    /* Bake door materials AFTER solid walls & panels so walls and exterior terrain/sky are never starved!
+     * Choose the highest uniform frame cap (D64_DOOR_MAX_FRAMES=12 down to 3) that fits within 318 materials. */
+    {
+        /* First register non-WallAnim doors (fans, grates, illusions, forcefields, static walls). */
+        for (uint16_t d = 0u; d < ndoors; ++d) {
+            d64_door_spawn_t *dr = &doors[d];
+            if (door_clip[d] != 0xffu)
+                continue;
+            if (dr->wall_type == D64_WALL_OPEN && !door_needs_quad[d])
+                continue;
+            dr->material_id = (uint16_t)find_or_add_mat(mats, &nmats, tbl, door_tmap1[d], door_tmap2[d], 1);
+            dr->anim_mats[0] = dr->material_id;
+            dr->anim_count = 1u;
+        }
+        /* Pick highest uniform frame cap <= D64_DOOR_MAX_FRAMES fitting in (D64_MAX_MATERIALS - 2). */
+        unsigned best_cap = 3u;
+        for (unsigned cap = D64_DOOR_MAX_FRAMES; cap >= 3u; --cap) {
+            mat_key_t tmp_mats[D64_MAX_MATERIALS];
+            uint16_t tmp_nmats = nmats;
+            int fits = 1;
+            memcpy(tmp_mats, mats, (size_t)nmats * sizeof(mat_key_t));
+            for (uint16_t d = 0u; d < ndoors && fits; ++d) {
+                uint8_t cn = door_clip[d];
+                if (cn == 0xffu || !tbl || cn >= tbl->nwall_anims)
+                    continue;
+                const d64_pig_wall_anim_t *wa = &tbl->wall_anims[cn];
+                int nf = wa->num_frames;
+                if (nf > (int)D64_MAX_WCLIP_FRAMES) nf = (int)D64_MAX_WCLIP_FRAMES;
+                if (nf <= 1) continue;
+                unsigned fc = ((unsigned)nf <= cap) ? (unsigned)nf : cap;
+                uint16_t base_t1 = door_tmap1[d];
+                uint16_t base_t2 = door_tmap2[d];
+                uint16_t base_rot = (uint16_t)(base_t2 & 0xc000u);
+                for (unsigned k = 0u; k < fc; ++k) {
+                    int fi = (fc > 1u) ? (int)((k * (unsigned)(nf - 1)) / (fc - 1u)) : 0;
+                    int16_t ftmap = wa->frames[fi];
+                    uint16_t ft1 = base_t1, ft2 = base_t2;
+                    if (ftmap >= 0) {
+                        if (wa->flags & D64_PIG_WCF_TMAP1) ft1 = (uint16_t)ftmap;
+                        else ft2 = (uint16_t)(((uint16_t)ftmap & 0x3fffu) | base_rot);
+                    }
+                    int found = 0;
+                    for (uint16_t mi = 0u; mi < tmp_nmats; ++mi) {
+                        if (tmp_mats[mi].is_base && tmp_mats[mi].tmap1 == ft1 && tmp_mats[mi].tmap2 == ft2) {
+                            found = 1;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        if (tmp_nmats >= D64_MAX_MATERIALS - 2u) {
+                            fits = 0;
+                            break;
+                        }
+                        memset(&tmp_mats[tmp_nmats], 0, sizeof(mat_key_t));
+                        tmp_mats[tmp_nmats].tmap1 = ft1;
+                        tmp_mats[tmp_nmats].tmap2 = ft2;
+                        tmp_mats[tmp_nmats].is_base = 1u;
+                        tmp_nmats++;
+                    }
+                }
+            }
+            if (fits) {
+                best_cap = cap;
+                break;
+            }
+        }
+        for (uint16_t d = 0u; d < ndoors; ++d) {
+            d64_door_spawn_t *dr = &doors[d];
+            uint8_t cn = door_clip[d];
+            if (cn == 0xffu || !tbl || cn >= tbl->nwall_anims)
+                continue;
+            const d64_pig_wall_anim_t *wa = &tbl->wall_anims[cn];
+            int nf = wa->num_frames;
+            if (nf > (int)D64_MAX_WCLIP_FRAMES) nf = (int)D64_MAX_WCLIP_FRAMES;
+            if (nf <= 1) continue;
+            unsigned fc = ((unsigned)nf <= best_cap) ? (unsigned)nf : best_cap;
+            uint16_t base_t1 = door_tmap1[d];
+            uint16_t base_t2 = door_tmap2[d];
+            uint16_t base_rot = (uint16_t)(base_t2 & 0xc000u);
+            for (unsigned k = 0u; k < fc; ++k) {
+                int fi = (fc > 1u) ? (int)((k * (unsigned)(nf - 1)) / (fc - 1u)) : 0;
+                int16_t ftmap = wa->frames[fi];
+                uint16_t ft1 = base_t1, ft2 = base_t2;
+                if (ftmap >= 0) {
+                    if (wa->flags & D64_PIG_WCF_TMAP1) ft1 = (uint16_t)ftmap;
+                    else ft2 = (uint16_t)(((uint16_t)ftmap & 0x3fffu) | base_rot);
+                }
+                dr->anim_mats[k] = (uint16_t)find_or_add_mat(mats, &nmats, tbl, ft1, ft2, 0);
+            }
+            dr->anim_count  = (uint8_t)fc;
+            dr->material_id = dr->anim_mats[0];
+        }
+    }
+
     /* Bake static world-space textured 4-corner portal quads for doors, fans/grates,
      * blastable walls, textured illusion forcefields, and WALL_OPEN portals targeted by CLOSE_WALL/ILLUSORY_WALL. */
     for (uint16_t d = 0; d < ndoors; ++d) {
@@ -1523,8 +1628,12 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             continue;
         }
 
+        int seamless = ((dr->d2_flags & D64_DOOR_FLAG_HIDDEN) != 0u) ||
+                       (dr->wall_type == D64_WALL_BLASTABLE);
         uint8_t tr = 232u, tg = 232u, tb = 232u;
-        if (dr->key_flags & D64_KEY_BLUE) {
+        if (seamless) {
+            tr = 255u; tg = 255u; tb = 255u;
+        } else if (dr->key_flags & D64_KEY_BLUE) {
             tr = 112u; tg = 192u; tb = 255u;
         } else if (dr->key_flags & D64_KEY_GOLD) {
             tr = 255u; tg = 232u; tb = 104u;
@@ -1532,8 +1641,6 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             tr = 255u; tg = 112u; tb = 104u;
         } else if (dr->key_flags & D64_DOOR_FLAG_REACTOR) {
             tr = 255u; tg = 176u; tb = 96u;
-        } else if (dr->wall_type == D64_WALL_BLASTABLE) {
-            tr = 232u; tg = 204u; tb = 168u;
         }
 
         uint32_t vf = nverts;
@@ -1541,7 +1648,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
         for (int c = 0; c < 4; ++c) {
             d64_gpu_vtx_t *gv = &verts[nverts++];
             uint8_t lum = (ds && ds->has_tex) ? light_byte(ds->uvls[c].light) : 220u;
-            if (lum < 150u) lum = 150u;
+            if (!seamless && lum < 150u) lum = 150u;
             uint8_t vr = (uint8_t)(((uint32_t)tr * lum) / 255u);
             uint8_t vg = (uint8_t)(((uint32_t)tg * lum) / 255u);
             uint8_t vb = (uint8_t)(((uint32_t)tb * lum) / 255u);
@@ -2270,7 +2377,7 @@ found_exit_seg:
             odr[i].uv[c][0] = bes16(doors[i].uv[c][0]);
             odr[i].uv[c][1] = bes16(doors[i].uv[c][1]);
         }
-        for (int k = 0; k < 5; ++k)
+        for (unsigned k = 0u; k < D64_DOOR_MAX_FRAMES; ++k)
             odr[i].anim_mats[k] = be16(doors[i].anim_mats[k]);
         odr[i].anim_count = doors[i].anim_count;
         odr[i].d2_flags = doors[i].d2_flags;
@@ -2293,7 +2400,7 @@ found_exit_seg:
             opn[i].batch_idx = be16(panels[i].batch_idx);
             opn[i].dest_mat  = be16(panels[i].dest_mat);
             opn[i].side      = panels[i].side;
-            opn[i].pad       = 0u;
+            opn[i].flags     = panels[i].flags;
             for (int k = 0; k < 3; ++k)
                 opn[i].center[k] = bes16(panels[i].center[k]);
             opn[i].pad2      = 0;
@@ -2443,9 +2550,19 @@ found_exit_seg:
     }
     pack_add(D64_FID_TEX_BASE + level_idx, tbuf, total_tex);
 
-    printf("  level %u: segs=%u parts=%u verts=%u portals=%u coll=%u mats=%u bots=%u still=%u items=%u doors=%u mc=%u panels=%u trigs=%u ext_seg=%u (%s/%s) (DLVL=%uB DTEX=%uB)\n",
-           level_idx, nsegs, nparts, nverts, nportals, ncoll, total_mats, nrobots, nstill_bots, nitems, ndoors, nmatcens, npanels, ntriggers,
-           (unsigned)ext.exit_seg, ext_cfg.terrain_bm, ext_cfg.sat_bm, total_lvl, total_tex);
+    {
+        unsigned n_lit_panels = 0u, n_hidden_doors = 0u, max_door_frames = 0u;
+        for (uint16_t i = 0u; i < npanels; ++i)
+            if (panels[i].flags & D64_PANEL_FLAG_LIGHT) n_lit_panels++;
+        for (uint16_t i = 0u; i < ndoors; ++i) {
+            if (doors[i].d2_flags & D64_DOOR_FLAG_HIDDEN) n_hidden_doors++;
+            if (doors[i].anim_count > max_door_frames) max_door_frames = doors[i].anim_count;
+        }
+        printf("  level %u: segs=%u parts=%u verts=%u portals=%u coll=%u mats=%u bots=%u still=%u items=%u doors=%u(hid=%u,maxf=%u) mc=%u panels=%u(lit=%u) trigs=%u ext_seg=%u (%s/%s) (DLVL=%uB DTEX=%uB)\n",
+               level_idx, nsegs, nparts, nverts, nportals, ncoll, total_mats, nrobots, nstill_bots, nitems,
+               ndoors, n_hidden_doors, max_door_frames, nmatcens, npanels, n_lit_panels, ntriggers,
+               (unsigned)ext.exit_seg, ext_cfg.terrain_bm, ext_cfg.sat_bm, total_lvl, total_tex);
+    }
 
     free(segs); free(batches); free(parts); free(verts); free(indices); free(portals); free(coll);
     return 0;
@@ -3612,13 +3729,16 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
         uint16_t slot;
     } spr_frame_tmp_t;
 
-    spr_frame_tmp_t frames[D64_SPR_COUNT * 6u];
-    d64_spr_slot_t  slots[D64_SPR_COUNT];
+    unsigned spr_count = (tbl && tbl->npowerups > 29u)
+                             ? (unsigned)D64_SPR_D2_COUNT : (unsigned)D64_SPR_COUNT;
+    spr_frame_tmp_t *frames = (spr_frame_tmp_t *)calloc(D64_SPR_D2_COUNT * 6u, sizeof(spr_frame_tmp_t));
+    d64_spr_slot_t  slots[D64_SPR_D2_COUNT];
     uint16_t        nframes = 0u;
     unsigned        real_spr = 0u;
+    if (!frames) { g_pack_err = 1; return; }
     memset(slots, 0, sizeof(slots));
 
-    for (unsigned s = 0u; s < D64_SPR_COUNT; ++s) {
+    for (unsigned s = 0u; s < spr_count; ++s) {
         unsigned want = 4u;
         int32_t vc = -1;
         uint16_t direct_bm = 0u;
@@ -3631,6 +3751,10 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
             want = 1u;
         else if (s == D64_SPR_BLOB_01 || s == D64_SPR_BLOB_02 ||
                  s == D64_SPR_BLOB_03 || s == D64_SPR_MUZZLE)
+            want = 3u;
+        else if (s >= D64_SPR_D2_GAUSS && s <= D64_SPR_D2_EARTHSHAKER)
+            want = 2u;
+        else if (s >= D64_SPR_D2_HELIX_BLOB && s <= D64_SPR_D2_SM_BLOB)
             want = 3u;
 
         if (pig && tbl) {
@@ -3673,6 +3797,24 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
                 vc = 5;
             } else if (s == D64_SPR_MUZZLE) {
                 vc = 11;
+            } else if (s >= D64_SPR_D2_GAUSS && s <= D64_SPR_D2_EARTHSHAKER) {
+                uint8_t pid = (uint8_t)(28u + (s - D64_SPR_D2_GAUSS));
+                if (pid < tbl->npowerups)
+                    vc = tbl->powerups[pid].vclip_num;
+            } else if (s == D64_SPR_D2_HELIX_BLOB) {
+                vc = 98;
+            } else if (s == D64_SPR_D2_PHOENIX_BLOB) {
+                vc = 68;
+            } else if (s == D64_SPR_D2_OMEGA_BLOB) {
+                vc = 103;
+            } else if (s == D64_SPR_D2_SMART_MINE) {
+                vc = 80;
+            } else if (s == D64_SPR_D2_DIM_BLOB) {
+                vc = 97;
+            } else if (s == D64_SPR_D2_ICE_BLOB) {
+                vc = 67;
+            } else if (s == D64_SPR_D2_SM_BLOB) {
+                vc = 92;
             }
         }
 
@@ -3731,23 +3873,23 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
     }
 
     uint32_t dir_end = align16((uint32_t)sizeof(d64_spr_hdr_t) +
-                               D64_SPR_COUNT * (uint32_t)sizeof(d64_spr_slot_t) +
+                               spr_count * (uint32_t)sizeof(d64_spr_slot_t) +
                                (uint32_t)nframes * (uint32_t)sizeof(d64_spr_entry_t));
     uint32_t stride  = 512u + 32u; /* 32x32 CI4 (512 B) + 16-entry RGBA5551 TLUT (32 B), 16B aligned */
     uint32_t total   = dir_end + (uint32_t)nframes * stride;
     uint8_t *buf     = (uint8_t *)calloc(1, total);
-    if (!buf) { g_pack_err = 1; return; }
+    if (!buf) { free(frames); g_pack_err = 1; return; }
 
     d64_spr_hdr_t *sh = (d64_spr_hdr_t *)buf;
     sh->magic       = be32(D64_SPR_MAGIC);
     sh->version     = be32(D64_SPR_VERSION);
-    sh->count       = be16(D64_SPR_COUNT);
+    sh->count       = be16((uint16_t)spr_count);
     sh->nframes     = be16(nframes);
     sh->total_bytes = be32(total);
 
     d64_spr_slot_t  *os = (d64_spr_slot_t *)(buf + sizeof(*sh));
     d64_spr_entry_t *se = (d64_spr_entry_t *)(buf + sizeof(*sh) +
-                                              D64_SPR_COUNT * sizeof(d64_spr_slot_t));
+                                              spr_count * sizeof(d64_spr_slot_t));
 
     for (uint16_t fi = 0u; fi < nframes; ++fi) {
         uint32_t toff = dir_end + (uint32_t)fi * stride;
@@ -3770,7 +3912,7 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
             slots[s].avg_color = avg;
     }
 
-    for (unsigned s = 0u; s < D64_SPR_COUNT; ++s) {
+    for (unsigned s = 0u; s < spr_count; ++s) {
         os[s].frame_first = be16(slots[s].frame_first);
         os[s].frame_count = slots[s].frame_count;
         os[s].frame_ticks = slots[s].frame_ticks;
@@ -3778,8 +3920,9 @@ static void cook_sprites(const d64_pig_t *pig, const d64_pig_tables_t *tbl, cons
         os[s].pad         = 0u;
     }
 
+    free(frames);
     printf("cook: DSPR v2 bank %u/%u real slots, %u frames (%u bytes = %.1f KiB)\n",
-           real_spr, (unsigned)D64_SPR_COUNT, (unsigned)nframes, total, (double)total / 1024.0);
+           real_spr, spr_count, (unsigned)nframes, total, (double)total / 1024.0);
     pack_add(D64_FID_SPRITES, buf, total);
 }
 
@@ -4129,22 +4272,87 @@ static char *decode_txb_alloc(const d64_hog_t *hog, const char *name, size_t *ou
     return txt;
 }
 
+/* Map Descent 2 briefing $R<A..Y> letter codes to DESCENT2.HAM robot_id. */
+static int map_d2_briefing_robot(char ch)
+{
+    static const int8_t k_d2_brf_rob[26] = {
+        /* A..G */ 24, 25, -1, 26, 27, 28, 29,
+        /* H..N */ 30, 51, 33, 36, 49, 38, 37,
+        /* O..U */ 50, 39, 63, 40, 43, 42, 44,
+        /* V..Z */ -1, 47, 48, 41, -1
+    };
+    if (ch >= 'a' && ch <= 'z')
+        ch = (char)(ch - 'a' + 'A');
+    if (ch >= 'A' && ch <= 'Z')
+        return (int)k_d2_brf_rob[ch - 'A'];
+    return -1;
+}
+
+/* Expand tabs to spaces (collapsing tab/adjacent-space runs cleanly) for bitmap font output. */
+static size_t expand_brf_tabs(const char *src, size_t len, char *dst, size_t cap)
+{
+    size_t out = 0u;
+    size_t i = 0u;
+    while (i < len && (src[i] == '\t' || src[i] == ' '))
+        i++;
+    while (i < len && out + 1u < cap) {
+        if (src[i] == '\t') {
+            while (i < len && (src[i] == '\t' || src[i] == ' '))
+                i++;
+            if (out > 0u && dst[out - 1u] != ' ' && i < len)
+                dst[out++] = ' ';
+        } else {
+            dst[out++] = src[i++];
+        }
+    }
+    while (out > 0u && (dst[out - 1u] == ' ' || dst[out - 1u] == '\r'))
+        out--;
+    dst[out] = '\0';
+    return out;
+}
+
 static void parse_txb_screen(const char *txt, size_t tlen, uint8_t scr_id,
                              uint8_t backdrop, uint8_t bx, uint8_t by,
                              uint8_t cols, uint8_t maxl, uint8_t category,
                              uint8_t max_pages, d64_brf_page_t *pages, uint32_t *npages)
 {
     char mark[12];
-    snprintf(mark, sizeof(mark), "$S%u", (unsigned)scr_id);
-    const char *p = strstr(txt, mark);
+    size_t mlen = (size_t)snprintf(mark, sizeof(mark), "$S%u", (unsigned)scr_id);
+    const char *txt_end = txt + tlen;
+    const char *p = NULL;
+    const char *scan = txt;
+    while (scan < txt_end) {
+        const char *hit = strstr(scan, mark);
+        if (!hit || hit >= txt_end)
+            break;
+        int at_bol = (hit == txt || hit[-1] == '\n' || hit[-1] == '\r');
+        const char *after = hit + mlen;
+        int at_delim = (after >= txt_end || *after == '\r' || *after == '\n' ||
+                        *after == ' ' || *after == '\t');
+        if (at_bol && at_delim) {
+            p = hit;
+            break;
+        }
+        scan = hit + 1;
+    }
     if (!p) return;
     p = strchr(p, '\n');
-    if (!p) return;
+    if (!p || p >= txt_end) return;
     p++;
-    const char *end = strstr(p, "$S");
-    if (!end) end = txt + tlen;
+    const char *end = txt_end;
+    for (const char *s = p; s + 2 <= txt_end; ) {
+        const char *hit = strstr(s, "$S");
+        if (!hit || hit >= txt_end)
+            break;
+        if (hit == p || hit[-1] == '\n' || hit[-1] == '\r') {
+            end = hit;
+            break;
+        }
+        s = hit + 1;
+    }
 
     uint8_t cur_col = 0u;
+    int8_t cur_robot = -1;
     uint8_t emitted = 0u;
     while (p < end && *npages < D64_BRF_MAX_PAGES && emitted < max_pages) {
         d64_brf_page_t *pg = &pages[*npages];
@@ -4154,35 +4362,46 @@ static void parse_txb_screen(const char *txt, size_t tlen, uint8_t scr_id,
         pg->box_x = bx;
         pg->box_y = by;
         pg->category = category;
-        pg->robot_id = -1;
+        pg->robot_id = cur_robot;
 
         int hit_page_break = 0;
         while (p < end && pg->line_count < maxl) {
             const char *nl = strchr(p, '\n');
             const char *le = (nl && nl < end) ? nl : end;
             size_t len = (size_t)(le - p);
-            while (len && (p[len - 1] == '\r' || p[len - 1] == ' ')) len--;
+            while (len && (p[len - 1] == '\r' || p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
             if (len >= 2 && p[0] == '$') {
                 if (p[1] == 'P') {
                     p = (nl && nl < end) ? nl + 1 : end;
+                    cur_robot = -1;
                     hit_page_break = 1;
                     break;
                 }
                 if (p[1] == 'C' && len >= 3)
                     cur_col = (p[2] == '2') ? 1u : (p[2] == '3' ? 2u : 0u);
                 else if (p[1] == 'R' && len >= 3) {
-                    int rid = 0, got_d = 0;
-                    for (size_t k = 2; k < len && p[k] >= '0' && p[k] <= '9'; ++k) {
-                        rid = rid * 10 + (p[k] - '0');
-                        got_d = 1;
+                    if (p[2] >= '0' && p[2] <= '9') {
+                        int rid = 0;
+                        for (size_t k = 2; k < len && p[k] >= '0' && p[k] <= '9'; ++k)
+                            rid = rid * 10 + (p[k] - '0');
+                        if (rid >= 0 && rid < (int)D64_ROB_MAX) {
+                            cur_robot = (int8_t)rid;
+                            pg->robot_id = cur_robot;
+                        }
+                    } else {
+                        int rid = map_d2_briefing_robot(p[2]);
+                        if (rid >= 0 && rid < (int)D64_ROB_MAX) {
+                            cur_robot = (int8_t)rid;
+                            pg->robot_id = cur_robot;
+                        }
                     }
-                    if (got_d && rid >= 0 && rid < (int)D64_ROB_MAX)
-                        pg->robot_id = (int8_t)rid;
                 }
                 p = (nl && nl < end) ? nl + 1 : end;
                 continue;
             }
-            if (len == 0) {
+            char clean[256];
+            size_t clen = expand_brf_tabs(p, len, clean, sizeof(clean));
+            if (clen == 0u) {
                 /* Collapse leading or consecutive blank lines to keep pages compact. */
                 if (pg->line_count > 0 && pg->lines[pg->line_count - 1][0] != '\0' && pg->line_count + 1 < maxl) {
                     pg->colors[pg->line_count] = cur_col;
@@ -4192,21 +4411,21 @@ static void parse_txb_screen(const char *txt, size_t tlen, uint8_t scr_id,
                 p = (nl && nl < end) ? nl + 1 : end;
                 continue;
             }
-            size_t off = 0;
-            while (off < len && pg->line_count < maxl) {
-                size_t take = len - off;
+            size_t off = 0u;
+            while (off < clen && pg->line_count < maxl) {
+                size_t take = clen - off;
                 if (take > cols) {
                     take = cols;
-                    while (take > 0 && p[off + take] != ' ') take--;
-                    if (take == 0) take = cols;
+                    while (take > 0u && clean[off + take] != ' ') take--;
+                    if (take == 0u) take = cols;
                 }
                 if (take >= D64_BRF_LINE_CHARS) take = D64_BRF_LINE_CHARS - 1u;
-                memcpy(pg->lines[pg->line_count], p + off, take);
+                memcpy(pg->lines[pg->line_count], clean + off, take);
                 pg->lines[pg->line_count][take] = '\0';
                 pg->colors[pg->line_count] = cur_col;
                 pg->line_count++;
                 off += take;
-                while (off < len && p[off] == ' ') off++;
+                while (off < clen && clean[off] == ' ') off++;
             }
             p = (nl && nl < end) ? nl + 1 : end;
         }
@@ -4223,22 +4442,21 @@ static void parse_txb_screen(const char *txt, size_t tlen, uint8_t scr_id,
 }
 
 static void parse_txb_subtitles(const char *txt, size_t tlen, uint8_t backdrop,
+                                uint8_t bx, uint8_t by, uint8_t cols, uint8_t maxl,
                                 uint8_t category, uint8_t max_pages,
                                 d64_brf_page_t *pages, uint32_t *npages)
 {
     const char *p = txt;
     const char *end = txt + tlen;
     uint8_t emitted = 0u;
-    const uint8_t cols = 45u;
-    const uint8_t maxl = 14u;
 
     while (p < end && *npages < D64_BRF_MAX_PAGES && emitted < max_pages) {
         d64_brf_page_t *pg = &pages[*npages];
         memset(pg, 0, sizeof(*pg));
         pg->screen_id   = (uint8_t)(emitted + 1u);
         pg->ui_backdrop = backdrop;
-        pg->box_x       = 16u;
-        pg->box_y       = 24u;
+        pg->box_x       = bx;
+        pg->box_y       = by;
         pg->category    = category;
         pg->robot_id    = -1;
 
@@ -4262,21 +4480,23 @@ static void parse_txb_subtitles(const char *txt, size_t tlen, uint8_t backdrop,
                 len--;
             if (len > 0u && s[0] != ';') {
                 uint8_t col = (s[0] == '[') ? 2u : 1u;
+                char clean[256];
+                size_t clen = expand_brf_tabs(s, len, clean, sizeof(clean));
                 size_t off = 0u;
-                while (off < len && pg->line_count < maxl) {
-                    size_t take = len - off;
+                while (off < clen && pg->line_count < maxl) {
+                    size_t take = clen - off;
                     if (take > cols) {
                         take = cols;
-                        while (take > 0u && s[off + take] != ' ') take--;
+                        while (take > 0u && clean[off + take] != ' ') take--;
                         if (take == 0u) take = cols;
                     }
                     if (take >= D64_BRF_LINE_CHARS) take = D64_BRF_LINE_CHARS - 1u;
-                    memcpy(pg->lines[pg->line_count], s + off, take);
+                    memcpy(pg->lines[pg->line_count], clean + off, take);
                     pg->lines[pg->line_count][take] = '\0';
                     pg->colors[pg->line_count] = col;
                     pg->line_count++;
                     off += take;
-                    while (off < len && s[off] == ' ') off++;
+                    while (off < clen && clean[off] == ' ') off++;
                 }
             }
             p = (nl && nl < end) ? nl + 1 : end;
@@ -4298,8 +4518,8 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
     };
     /* Descent 2 320x200 PCX fallbacks when D1 briefing/planet PCX lumps are absent. */
     static const char *pcx_fallbacks[D64_UI_COUNT] = {
-        "menu.pcx", "statback.pcx", "statback.pcx", "statback.pcx", "map.pcx",
-        "descent.pcx", "map.pcx", "map.pcx", "scores.pcx", "stars.pcx", "end01.pcx"
+        "menu.pcx", "end01.pcx", "end01.pcx", "end01.pcx", "end01.pcx",
+        "descent.pcx", "end01.pcx", "end01.pcx", "scores.pcx", "stars.pcx", "end01.pcx"
     };
     for (unsigned i = 0; i < D64_UI_COUNT; ++i) {
         size_t rlen = 0;
@@ -4372,17 +4592,18 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
         }
         free(txt);
     } else {
-        /* Descent 2 briefings: intro.txb + robot.txb */
+        /* Descent 2 briefings: intro.txb + robot.txb (authentic CRT monitor layout). */
         char *itxt = decode_txb_alloc(hog, "intro.txb", &tlen);
         if (itxt) {
-            parse_txb_subtitles(itxt, tlen, D64_UI_BRIEF1, D64_BRF_CAT_INTRO, 6u, pages, &npages);
+            parse_txb_subtitles(itxt, tlen, D64_UI_BRIEF1, 18u, 26u, 45u, 14u,
+                                D64_BRF_CAT_INTRO, 6u, pages, &npages);
             free(itxt);
         }
         char *rtxt = decode_txb_alloc(hog, "robot.txb", &tlen);
         if (rtxt) {
             for (uint8_t lvl = 1u; lvl <= 24u && npages < D64_BRF_MAX_PAGES - 8u; ++lvl) {
-                parse_txb_screen(rtxt, tlen, lvl, D64_UI_BRIEF3, 16u, 22u, 45u, 15u,
-                                 lvl, 2u, pages, &npages);
+                parse_txb_screen(rtxt, tlen, lvl, D64_UI_BRIEF3, 18u, 26u, 29u, 15u,
+                                 lvl, 6u, pages, &npages);
             }
             free(rtxt);
         }
@@ -4406,15 +4627,17 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
                 const char *nl = strchr(p, '\n');
                 const char *le = nl ? nl : end;
                 size_t len = (size_t)(le - p);
-                while (len && (p[len - 1] == '\r' || p[len - 1] == ' ')) len--;
+                while (len && (p[len - 1] == '\r' || p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
                 if (len > 0 && p[0] != ';') {
                     uint8_t col = 1u;
                     const char *s = p;
                     if (s[0] == '*') { col = 2u; s++; len--; }
                     else if (s[0] == '\t') { col = 0u; s++; len--; }
-                    if (len >= D64_BRF_LINE_CHARS) len = D64_BRF_LINE_CHARS - 1u;
-                    memcpy(pg->lines[pg->line_count], s, len);
-                    pg->lines[pg->line_count][len] = '\0';
+                    char clean[256];
+                    size_t clen = expand_brf_tabs(s, len, clean, sizeof(clean));
+                    if (clen >= D64_BRF_LINE_CHARS) clen = D64_BRF_LINE_CHARS - 1u;
+                    memcpy(pg->lines[pg->line_count], clean, clen);
+                    pg->lines[pg->line_count][clen] = '\0';
                     pg->colors[pg->line_count] = col;
                     pg->line_count++;
                 }
@@ -4433,7 +4656,8 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
     } else {
         etxt = decode_txb_alloc(hog, "end.txb", &tlen);
         if (etxt) {
-            parse_txb_subtitles(etxt, tlen, D64_UI_END1, D64_BRF_CAT_ENDING, 4u, pages, &npages);
+            parse_txb_subtitles(etxt, tlen, D64_UI_END1, 18u, 26u, 45u, 14u,
+                                D64_BRF_CAT_ENDING, 4u, pages, &npages);
             free(etxt);
         }
     }
@@ -4449,7 +4673,13 @@ static void cook_ui_and_briefing(const d64_hog_t *hog)
         pg->colors[2] = 1; snprintf(pg->lines[2], D64_BRF_LINE_CHARS, "DESTROY HOSTILE ROBOTS AND REACTOR.");
     }
 
-    printf("cook: briefing pages=%u (intro/levels/credits/ending)\n", npages);
+    uint32_t rob_pages = 0u;
+    for (uint32_t i = 0u; i < npages; ++i) {
+        if (pages[i].robot_id >= 0)
+            rob_pages++;
+    }
+    printf("cook: briefing pages=%u (intro/levels/credits/ending, robot_previews=%u)\n",
+           npages, rob_pages);
     uint32_t total = align16((uint32_t)sizeof(d64_brf_hdr_t) + npages * (uint32_t)sizeof(d64_brf_page_t));
     uint8_t *buf = (uint8_t *)calloc(1, total);
     d64_brf_hdr_t *bh = (d64_brf_hdr_t *)buf;

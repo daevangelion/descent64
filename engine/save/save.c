@@ -118,7 +118,7 @@ static void pack_roster_record(uint8_t dst[D64_SAVE_ROSTER_SIZE])
                           ((s_roster.sfx_on ? 1u : 0u) << 1) |
                           ((s_roster.invert_pitch ? 1u : 0u) << 2) |
                           (((s_roster.display_mode > 2u ? 0u : s_roster.display_mode) & 3u) << 3) |
-                          ((s_roster.music_source == D64_MUSIC_SRC_MIDI ? 1u : 0u) << 5));
+                          (((s_roster.music_source <= D64_MUSIC_SRC_SD_MIDI ? s_roster.music_source : 0u) & 3u) << 5));
     dst[7] = opt_flags;
     put_be32(dst + 8, s_roster.seq);
 
@@ -191,7 +191,9 @@ static void unpack_roster_record(const uint8_t src[D64_SAVE_ROSTER_SIZE])
     memset(&s_roster, 0, sizeof(s_roster));
     s_roster.active_pilot = src[6] < D64_SAVE_MAX_PILOTS ? src[6] : 0u;
     s_roster.music_on     = (opt_flags & 1u) ? 1u : 0u;
-    s_roster.music_source = (opt_flags & 0x20u) ? D64_MUSIC_SRC_MIDI : D64_MUSIC_SRC_AUTO;
+    s_roster.music_source = (uint8_t)((opt_flags >> 5) & 3u);
+    if (s_roster.music_source > D64_MUSIC_SRC_SD_MIDI)
+        s_roster.music_source = D64_MUSIC_SRC_AUTO;
     s_roster.sfx_on       = (opt_flags & 2u) ? 1u : 0u;
     s_roster.invert_pitch = (opt_flags & 4u) ? 1u : 0u;
     s_roster.display_mode = (uint8_t)((opt_flags >> 3) & 3u);
@@ -445,8 +447,8 @@ void d64_save_set_pilot_difficulty(uint8_t difficulty)
 void d64_save_sync_options(uint8_t display_mode)
 {
     s_roster.music_on     = g_d64_opts.music_on ? 1u : 0u;
-    s_roster.music_source = (g_d64_opts.music_source == D64_MUSIC_SRC_MIDI)
-                                ? D64_MUSIC_SRC_MIDI : D64_MUSIC_SRC_AUTO;
+    s_roster.music_source = (g_d64_opts.music_source <= D64_MUSIC_SRC_SD_MIDI)
+                                ? g_d64_opts.music_source : D64_MUSIC_SRC_AUTO;
     s_roster.sfx_on       = g_d64_opts.sfx_on ? 1u : 0u;
     s_roster.invert_pitch = g_d64_opts.invert_pitch ? 1u : 0u;
     s_roster.display_mode = display_mode <= 2u ? display_mode : 0u;

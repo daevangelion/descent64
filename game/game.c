@@ -558,10 +558,12 @@ static int collide_sphere_segment(const d64_level_view_t *lvl, uint16_t cur_seg,
             const d64_coll_tri_t *ct = &lvl->coll[s->coll_first + i];
             int32_t dist_q14 = plane_dist_q14(ct->n, ct->d, *pos);
             int32_t prev_q14;
-            if (dist_q14 >= radius_q14 || dist_q14 <= -radius_q14 * 4)
+            if (dist_q14 >= radius_q14)
                 continue;
             prev_q14 = plane_dist_q14(ct->n, ct->d, prev_pos);
             if (prev_q14 <= -radius_q14 * 2)
+                continue;
+            if (prev_q14 < 0 && dist_q14 <= -radius_q14 * 4)
                 continue;
             {
                 int32_t px = D64_F2I(pos->x);
@@ -629,10 +631,12 @@ static int collide_sphere_segment(const d64_level_view_t *lvl, uint16_t cur_seg,
             if (pt->door_idx < gs->ndoors && is_active_forcefield(&gs->doors[pt->door_idx]))
                 is_ff = 1;
             dist_q14 = plane_dist_q14(pt->plane_n, pt->plane_d, *pos);
-            if (dist_q14 >= radius_q14 || dist_q14 <= -radius_q14 * 4)
+            if (dist_q14 >= radius_q14)
                 continue;
             prev_q14 = plane_dist_q14(pt->plane_n, pt->plane_d, prev_pos);
             if (prev_q14 <= -radius_q14 * 2)
+                continue;
+            if (prev_q14 < 0 && dist_q14 <= -radius_q14 * 4)
                 continue;
             minx = maxx = pt->verts[0][0];
             miny = maxy = pt->verts[0][1];
@@ -1528,7 +1532,7 @@ void d64_game_start_match(const d64_level_view_t *lvl, const d64_match_t *match)
             d->uv[k][0]    = e->uv[k][0];
             d->uv[k][1]    = e->uv[k][1];
         }
-        for (k = 0; k < 5; ++k)
+        for (k = 0; k < (int)D64_DOOR_MAX_FRAMES; ++k)
             d->anim_mats[k] = e->anim_mats[k];
         d->anim_count = e->anim_count ? e->anim_count : 1u;
         d->d2_flags   = e->d2_flags;
@@ -1672,14 +1676,19 @@ static void step_ship_motion(const d64_level_view_t *lvl, d64_ship_t *sh,
         rem.z = sh->vel.z / 60;
         for (iter = 0; iter < 3; ++iter) {
             d64_vec3 prev = sh->pos;
+            uint16_t prev_seg = sh->seg;
             int hit;
             sh->pos.x += rem.x;
             sh->pos.y += rem.y;
             sh->pos.z += rem.z;
-            sh->seg = track_segment_log(lvl, sh->seg, sh->pos, cross_out);
-            hit = collide_sphere_segment(lvl, sh->seg, prev, &sh->pos, &sh->vel,
+            hit = collide_sphere_segment(lvl, prev_seg, prev, &sh->pos, &sh->vel,
                                          SHIP_RADIUS_FIX, 9, wall_hits_out, hit_lava_out);
             sh->seg = track_segment_log(lvl, sh->seg, sh->pos, cross_out);
+            if (sh->seg != prev_seg) {
+                hit |= collide_sphere_segment(lvl, sh->seg, prev, &sh->pos, &sh->vel,
+                                              SHIP_RADIUS_FIX, 9, wall_hits_out, hit_lava_out);
+                sh->seg = track_segment_log(lvl, sh->seg, sh->pos, cross_out);
+            }
             if (!hit)
                 break;
             rem.x = rem.y = rem.z = 0;
@@ -2321,6 +2330,28 @@ static void fire_flythrough_triggers(const d64_level_view_t *lvl, uint16_t from_
     }
 }
 
+static void dim_light_panel_seg(const d64_level_view_t *lvl, uint16_t pi)
+{
+    const d64_panel_t *pn;
+    const d64_seg_t *seg;
+    uint16_t k;
+    if (!lvl || !lvl->panels || pi >= lvl->hdr->npanels)
+        return;
+    pn = &lvl->panels[pi];
+    if (!(pn->flags & D64_PANEL_FLAG_LIGHT) || pn->seg >= lvl->hdr->nsegs || pn->seg >= D64_MAX_SEGS)
+        return;
+    gs->seg_light_dim[pn->seg >> 3] |= (uint8_t)(1u << (pn->seg & 7u));
+    seg = &lvl->segs[pn->seg];
+    for (k = 0u; k < seg->portal_count; ++k) {
+        const d64_portal_t *pt = &lvl->portals[seg->portal_first + k];
+        if (pt->neighbor_seg >= lvl->hdr->nsegs || pt->neighbor_seg >= D64_MAX_SEGS)
+            continue;
+        if (pt->door_idx != 0xffu && d64_door_blocks_vis(gs, pt->door_idx))
+            continue;
+        gs->seg_light_dim[pt->neighbor_seg >> 3] |= (uint8_t)(1u << (pt->neighbor_seg & 7u));
+    }
+}
+
 static int check_shot_hit_side(const d64_level_view_t *lvl, uint16_t hit_seg, uint8_t hit_side,
                                d64_vec3 hit_pos, uint8_t owner)
 {
@@ -2346,6 +2377,7 @@ static int check_shot_hit_side(const d64_level_view_t *lvl, uint16_t hit_seg, ui
             if (tr->src_panel_idx != 0xffffu && tr->src_panel_idx < D64_MAX_PANELS &&
                 !d64_panel_is_broken(gs, tr->src_panel_idx)) {
                 d64_panel_set_broken(gs, tr->src_panel_idx);
+                dim_light_panel_seg(lvl, tr->src_panel_idx);
                 spawn_fx(hit_pos, hit_seg, 12u, 14u);
                 emit_sfx(D64_SFX_MONITOR, owner, hit_pos);
                 gs->players[owner].score += 100u;
@@ -2375,6 +2407,8 @@ static int check_shot_hit_side(const d64_level_view_t *lvl, uint16_t hit_seg, ui
             if (d64_panel_is_broken(gs, pi))
                 continue;
             d64_panel_set_broken(gs, pi);
+            if (owner < gs->player_count)
+                dim_light_panel_seg(lvl, pi);
             spawn_fx(hit_pos, hit_seg, 12u, 14u);
             emit_sfx(D64_SFX_MONITOR, owner, hit_pos);
             if (owner < gs->player_count)
@@ -2421,7 +2455,7 @@ static void tick_doors(void)
                 }
             }
         } else if (dr->state == 3u) {
-            if (dr->open_frac == 15u && door_obstructed(dr, 14)) {
+            if (door_obstructed(dr, 16)) {
                 dr->state = 1u;
                 dr->close_timer = 0u;
                 emit_sfx(D64_SFX_DOOR, SHOT_OWNER_ROBOT,
@@ -3649,16 +3683,19 @@ static void tick_player(const d64_level_view_t *lvl, unsigned p, const d64_input
     if (do_flare && sh->flare_cd == 0u)
         fire_flare(sh, p);
 
-    /* Auto-open unlocked WALL_DOOR (and notify on locked doors / reactor exits) on approach. */
+    /* Auto-open unlocked non-hidden WALL_DOOR (and notify on locked/reactor doors) when bumped up close. */
     for (d = 0u; d < gs->ndoors; ++d) {
         d64_door_t *dr = &gs->doors[d];
-        int32_t dx = D64_F2I(sh->pos.x) - dr->center[0];
-        int32_t dy = D64_F2I(sh->pos.y) - dr->center[1];
-        int32_t dz = D64_F2I(sh->pos.z) - dr->center[2];
-        int32_t d2 = dx * dx + dy * dy + dz * dz;
+        int32_t dx, dy, dz, d2;
+        if (dr->d2_flags & D64_DOOR_FLAG_HIDDEN)
+            continue;
+        dx = D64_F2I(sh->pos.x) - dr->center[0];
+        dy = D64_F2I(sh->pos.y) - dr->center[1];
+        dz = D64_F2I(sh->pos.z) - dr->center[2];
+        d2 = dx * dx + dy * dy + dz * dz;
         if ((dr->wall_type == D64_WALL_DOOR ||
              (dr->wall_type == D64_WALL_CLOSED && (dr->key_flags & D64_DOOR_FLAG_REACTOR))) &&
-            (dr->state == 0u || dr->state == 3u) && d2 < 26 * 26)
+            (dr->state == 0u || dr->state == 3u) && d2 < 12 * 12)
             (void)try_open_door(dr, sh, p);
     }
 
@@ -4346,24 +4383,27 @@ static d64_vec3 smooth_turn_fwd(d64_vec3 cur, d64_vec3 target)
 
 static uint8_t robot_shot_kind(uint8_t wp_id, uint8_t homing, uint8_t splash)
 {
-    if (wp_id <= 3u || wp_id == 10u || wp_id == 24u || wp_id == 25u)
+    if (wp_id <= 3u || wp_id == 10u || wp_id == 24u || wp_id == 25u ||
+        wp_id == 41u || wp_id == 43u)
         return D64_SHOT_LASER;
     if (wp_id == 11u) return D64_SHOT_VULCAN;
     if (wp_id == 12u || wp_id == 20u || wp_id == 23u) return D64_SHOT_SPREAD;
     if (wp_id == 13u || wp_id == 26u) return D64_SHOT_PLASMA;
     if (wp_id == 14u) return D64_SHOT_FUSION;
-    if (wp_id == 15u || wp_id == 21u) return D64_SHOT_HOMING;
+    if (wp_id == 15u || wp_id == 21u || wp_id == 51u) return D64_SHOT_HOMING;
     if (wp_id == 17u || wp_id == 57u) return D64_SHOT_SMART;
     if (wp_id == 18u || wp_id == 28u) return D64_SHOT_MEGA;
     if (wp_id == 19u || wp_id == 29u || wp_id == 47u || wp_id == 49u) return D64_SHOT_SMART_PLASMA;
     if (wp_id == 44u || wp_id == 45u) return D64_SHOT_PHOENIX;
+    if (wp_id == 42u || wp_id == 46u || wp_id == 48u || wp_id == 56u || wp_id == 60u)
+        return D64_SHOT_ROBOT;
     if (wp_id == 50u) return D64_SHOT_FLASH;
-    if (wp_id == 51u) return D64_SHOT_PROX;
     if (wp_id == 52u) return D64_SHOT_GAUSS;
     if (wp_id == 53u) return D64_SHOT_SMART_MINE;
     if (wp_id == 55u) return D64_SHOT_MERCURY;
     if (wp_id == 58u) return D64_SHOT_EARTHSHAKER;
     if (wp_id == 54u || wp_id == 59u) return D64_SHOT_SHAKER_SUB;
+    if (wp_id == 61u) return homing ? D64_SHOT_HOMING : D64_SHOT_CONCUSSION;
     if (wp_id == 8u  || wp_id == 22u) return D64_SHOT_CONCUSSION;
     if (wp_id == 4u  || wp_id == 5u  || wp_id == 6u || wp_id == 27u)
         return D64_SHOT_ROBOT;

@@ -120,7 +120,34 @@ enum {
     D64_SPR_FUSION_HIT  = 34,
     D64_SPR_EXP_BIG     = 35,
     D64_SPR_MUZZLE      = 36,
-    D64_SPR_COUNT       = 37
+    D64_SPR_COUNT       = 37,
+    /* Descent 2 extended powerups (37..54) & weapon projectile vclips (55..61) */
+    D64_SPR_D2_GAUSS        = 37,
+    D64_SPR_D2_HELIX        = 38,
+    D64_SPR_D2_PHOENIX      = 39,
+    D64_SPR_D2_OMEGA        = 40,
+    D64_SPR_D2_SUPER_LASER  = 41,
+    D64_SPR_D2_FULL_MAP     = 42,
+    D64_SPR_D2_CONVERTER    = 43,
+    D64_SPR_D2_AMMO_RACK    = 44,
+    D64_SPR_D2_AFTERBURNER  = 45,
+    D64_SPR_D2_HEADLIGHT    = 46,
+    D64_SPR_D2_FLASH1       = 47,
+    D64_SPR_D2_FLASH4       = 48,
+    D64_SPR_D2_GUIDED1      = 49,
+    D64_SPR_D2_GUIDED4      = 50,
+    D64_SPR_D2_SMART_MINE4  = 51,
+    D64_SPR_D2_MERCURY1     = 52,
+    D64_SPR_D2_MERCURY4     = 53,
+    D64_SPR_D2_EARTHSHAKER  = 54,
+    D64_SPR_D2_HELIX_BLOB   = 55,
+    D64_SPR_D2_PHOENIX_BLOB = 56,
+    D64_SPR_D2_OMEGA_BLOB   = 57,
+    D64_SPR_D2_SMART_MINE   = 58,
+    D64_SPR_D2_DIM_BLOB     = 59,
+    D64_SPR_D2_ICE_BLOB     = 60,
+    D64_SPR_D2_SM_BLOB      = 61,
+    D64_SPR_D2_COUNT        = 62
 };
 
 #define D64_ROB_COUNT 24u
@@ -197,8 +224,12 @@ enum {
 /* Extended Descent 2 door/wall flags (d64_door_spawn_t.d2_flags). */
 enum {
     D64_DOOR_FLAG_FORCEFIELD = 1u << 0,
-    D64_DOOR_FLAG_CLOAKED    = 1u << 1
+    D64_DOOR_FLAG_CLOAKED    = 1u << 1,
+    D64_DOOR_FLAG_HIDDEN     = 1u << 2
 };
+
+#define D64_DOOR_MAX_FRAMES 12u
+#define D64_PANEL_FLAG_LIGHT 0x01u
 
 /* Material surface hazard/behavior flags packed in d64_tex_entry_t.flags bits 4..6. */
 enum {
@@ -444,9 +475,9 @@ typedef struct {
     uint16_t part_idx;     /* 0xFFFF = none, else DLVL parts[] index for textured quad */
     int16_t  verts[4][3];  /* 4 world-space portal corners */
     int16_t  uv[4][2];     /* 4 RSP texture coordinates (1024 = 1 repeat) */
-    uint16_t anim_mats[5]; /* WallAnims DTEX material IDs (0=closed .. anim_count-1=open) */
-    uint8_t  anim_count;   /* 1..5 */
-    uint8_t  d2_flags;     /* D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED */
+    uint16_t anim_mats[D64_DOOR_MAX_FRAMES]; /* WallAnims DTEX material IDs (0=closed .. anim_count-1=open) */
+    uint8_t  anim_count;   /* 1..D64_DOOR_MAX_FRAMES */
+    uint8_t  d2_flags;     /* D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED | D64_DOOR_FLAG_HIDDEN */
 } d64_door_spawn_t;
 
 /* Cooked robot materialization center record (12 bytes). */
@@ -457,13 +488,13 @@ typedef struct {
     uint16_t pad;
 } d64_matcen_spawn_t;
 
-/* Destructible wall display / monitor panel (16 bytes). */
+/* Destructible wall display / monitor / light panel (16 bytes). */
 typedef struct d64_panel_s {
     uint16_t seg;
     uint16_t batch_idx;
     uint16_t dest_mat;
     uint8_t  side;
-    uint8_t  pad;
+    uint8_t  flags;        /* D64_PANEL_FLAG_LIGHT etc. */
     int16_t  center[3];
     int16_t  pad2;
 } d64_panel_t;

@@ -170,3 +170,28 @@
 - Expand `verify_d2_gameplay()` (`selftest-d2`) in `engine/core/app.c` (runs when `D64_GAME_FLAG_D2`) verifying:
   - Phoenix wall bounce (`bounces_left` decrements and velocity reflects), Helix 5-bolt fan spawn, Flash missile robot blinding, Afterburner speed boost & charge drain, Guide-Bot friendliness & pathfinding, Thief-Bot item steal & drop on death, Forcefield energy-bolt bounce & switch disable, D2 Spreadfire (`W12` dmg=9), Fusion `2.0×` charge cap, enemy Smart child `W29` damage, linear splash falloff + LOS, D2 Quad Laser `0.75×` scaling,
   - **D2 Trigger & Switch Integrity**: verify `lvl->hdr->ntriggers > 0`, shooting a `WALL_OVERLAY` solid-wall switch fires its trigger & breaks its switch panel, crossing a fly-through portal fires its directional trigger (and does NOT fire on proximity without crossing), `OPEN_WALL`/`CLOSE_WALL` toggle a wall/forcefield cleanly, `UNLOCK_DOOR` unlocks a locked door, `MATCEN` activates its exact linked matcen segment, Omega beam hits a shootable switch, and explosive `ttl == 0` calls `detonate_shot()`!
+
+
+## Descent 2 Authentic Powerup & Weapon Sprite Parity (`DSPR` v2 62-Slot Extension)
+
+- **Dynamic `DSPR` Bank Size**:
+  - Descent 1 & Synth continue cooking `37` sprite slots (`D64_SPR_COUNT = 37`).
+  - Descent 2 cooks **`62` sprite slots** (`D64_SPR_D2_COUNT = 62`), appending all 18 authentic D2 powerups (`37..54`) and all 7 authentic D2 weapon projectile vclips (`55..61`) directly from `DESCENT2.HAM` + `GROUPA.PIG` (`2` frames per D2 powerup, `2`–`3` frames per D2 weapon vclip, keeping total `state` pool usage comfortably under `557,056 B`):
+    - Powerups (`37..54`): `POW 28` Gauss (`vc 69`), `POW 29` Helix (`vc 70`), `POW 30` Phoenix (`vc 71`), `POW 31` Omega (`vc 72`), `POW 32` Super Laser (`vc 77`), `POW 33` Full Map (`vc 73`), `POW 34` Converter (`vc 74`), `POW 35` Ammo Rack (`vc 75`), `POW 36` **Afterburner** (`vc 76`), `POW 37` Headlight (`vc 83`), `POW 38` Flash x1 (`vc 78`), `POW 39` Flash x4 (`vc 89`), `POW 40` Guided x1 (`vc 79`), `POW 41` Guided x4 (`vc 90`), `POW 42` Smart Mine x4 (`vc 91`), `POW 43` Mercury x1 (`vc 81`), `POW 44` Mercury x4 (`vc 102`), `POW 45` Earthshaker (`vc 82`).
+    - Weapon vclips (`55..61`): `D64_SPR_D2_HELIX_BLOB` (`vc 98`, `sprdblb3`), `D64_SPR_D2_PHOENIX_BLOB` (`vc 68`, `phnxblob`), `D64_SPR_D2_OMEGA_BLOB` (`vc 103`, `omegblob`), `D64_SPR_D2_SMART_MINE` (`vc 80`, `spbomb`), `D64_SPR_D2_DIM_BLOB` (`vc 97`, `dimblob`), `D64_SPR_D2_ICE_BLOB` (`vc 67`, `sprdblb2`), `D64_SPR_D2_SM_BLOB` (`vc 92`, `smblob`).
+- **Authentic D2 Enemy & Player Projectile Rendering**:
+  - `W41` (PEST / ITSC TI Stream) -> `D64_SHOT_LASER` (bright yellow-green bolt), `W43` (PIG Xenon Laser) -> `D64_SHOT_LASER` (bright cyan-blue dual-core bolt).
+  - `W51` (Robot Guided Missile) -> `D64_SHOT_HOMING` (Guided/Homing missile POF, NOT Proximity Bomb); `W61` (Boss 4 Missile) -> `D64_SHOT_HOMING` / `D64_SHOT_CONCUSSION` (missile POF).
+  - `W33` (Helix) -> `D64_SPR_D2_HELIX_BLOB`; `W34`/`W44`/`W45` (Phoenix / Smelter) -> `D64_SPR_D2_PHOENIX_BLOB`; `W35`/`W60` (Omega) -> `D64_SPR_D2_OMEGA_BLOB`; `W38`/`W53` (Smart Mine) -> `D64_SPR_D2_SMART_MINE`; `W42` (ITD / TRN Racer) -> `D64_SPR_D2_DIM_BLOB`; `W46` (ICE Spindle) -> `D64_SPR_D2_ICE_BLOB`; `W47`/`W48`/`W49`/`W56` (BPER / Sidearm Phase Energy) -> `D64_SPR_D2_SM_BLOB`.
+  - Gracefully fall back to the D1 slot whenever `sb->hdr->count <= slot` (so D1 and Synth packs remain 100% compatible).
+
+
+## Destructible Wall Lights (`D64_PANEL_FLAG_LIGHT` & Room Dimming)
+
+- **Cooking Both Overlay (`tmap2`) and Base (`tmap1`) Destructible Lights**:
+  - In `d64_formats.{h,c}`, retain `uint8_t tmap_lit[D64_MAX_TMAPS]` (1 when `tmap_info[slot].lighting > 0`).
+  - In `cook_pack.c`, check BOTH `tmap2` AND `tmap1` against `find_destructible_dest_tmap()` (covering D2 base-texture lights `tmap 291, 293, 296, 298` with `tmap_destroyed >= 0` in addition to overlay `eclip.dest_bm_num >= 0` lights `tmap 364..382`).
+  - Store `D64_PANEL_FLAG_LIGHT (0x01u)` in `d64_panel_t.flags` (reusing `d64_panel_t.pad` with zero struct size change!) whenever the destroyed `tmap2` or `tmap1` has `tmap_lit[slot] != 0`.
+- **Runtime Light-Out Dimming**:
+  - When a shot or Omega ray destroys a `d64_panel_t` with `D64_PANEL_FLAG_LIGHT` in `check_shot_hit_side()`, in addition to swapping the panel's texture to `dest_mat`, spawning sparks, and playing shatter SFX, darken the host segment (`seg_light_dim[seg]`) AND its immediate open-portal 1-hop neighbor segments (via a per-segment dim level or `seg_light_dim` bitset in `d64_game_state_t`!).
+  - In `render.c`, reduce segment vertex brightness proportionally (e.g., `-96` for a darkened light segment and `-48` for dimmed neighbors, clamped so walls never wrap below dark ambient `16`) so shooting out lights in a Descent 2 room genuinely plunges it into darkness (making Flares and the Headlight pop!).

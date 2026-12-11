@@ -83,3 +83,13 @@ When `d64_music_play(song_name, loop, restart)` is called (with `song_name` case
   - `engine/snd/music.c` remembers the last requested song (`last_song_name`, `last_level_idx`, `last_is_level`, `last_loop`).
   - Whenever `music_on` or `music_source` changes in Options or Pause, immediately close any active SD stream (when switching to `MIDI ONLY` or `OFF`) and re-trigger playback of the current song/level using the newly chosen source — no restart or level reload needed!
   - Persist `music_source` in SRAM pilot options (`engine/save/save.c`, using a free bit in `opts_flags` while staying backwards-compatible with existing saves!).
+
+
+## Separate Redbook vs Pre-Rendered MIDI-WAV Selection (`D64_MUSIC_SRC_SD_MIDI`)
+
+- Extend `d64_options_t.music_source` with a third non-muted source (`D64_MUSIC_SRC_SD_MIDI = 2u`):
+  - `D64_MUSIC_SRC_AUTO (0)`: `"SD: REDBOOK"` (on D2: probes `/descent64/music/d2/trackNN.wav` first, then `/descent64/music/d2/<song>.wav`, then `/descent64/music/d2_midi/<song>.wav`, then live N64 MIDI; on D1: probes `/descent64/music/d1/<song>.wav` then `trackNN.wav`, then live N64 MIDI).
+  - `D64_MUSIC_SRC_SD_MIDI (2)`: `"SD: MIDI WAV"` (on D2: probes `/descent64/music/d2_midi/<song>.wav` first; on D1: probes `/descent64/music/d1/<song>.wav` first; falls back to live N64 MIDI if missing).
+  - `D64_MUSIC_SRC_MIDI (1)`: `"MIDI ONLY"` (forces live `libn64midi` synth even when SD WAVs exist).
+  - `music_on = 0`: `"OFF"`.
+- Persist `music_source` (`0..2`) cleanly in the existing 2-bit SRAM options field (`bits 4..5` of `pilot.options_flags` in `save.c` — zero SRAM layout change!).
