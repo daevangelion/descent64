@@ -805,22 +805,24 @@ static int find_eclip_for_tmap(const d64_pig_tables_t *tbl, uint16_t tmap)
     return -1;
 }
 
-static const d64_pig_effect_t *find_destructible_eclip(const d64_pig_tables_t *tbl, uint16_t tmap2)
+static int find_destructible_dest_tmap(const d64_pig_tables_t *tbl, uint16_t tmap2)
 {
     uint16_t slot;
     if (!tbl || tmap2 == 0u)
-        return NULL;
+        return -1;
     slot = (uint16_t)(tmap2 & 0x3fffu);
     if (slot == 0u)
-        return NULL;
+        return -1;
     for (uint32_t e = 0u; e < tbl->neffects; ++e) {
         const d64_pig_effect_t *ef = &tbl->effects[e];
         if (ef->changing_wall_texture == (int16_t)slot &&
             ef->dest_bm_num >= 0 &&
             (ef->flags & 2u) == 0u)
-            return ef;
+            return (int)ef->dest_bm_num;
     }
-    return NULL;
+    if (slot < tbl->ntmaps && tbl->tmap_destroyed[slot] >= 0)
+        return (int)tbl->tmap_destroyed[slot];
+    return -1;
 }
 
 static int find_or_add_mat(mat_key_t *mats, uint16_t *nmats, const d64_pig_tables_t *tbl,
@@ -907,35 +909,28 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
     d64_door_spawn_t    doors[D64_MAX_DOORS];
     uint16_t            door_tmap2[D64_MAX_DOORS];
     uint8_t             door_has_tex[D64_MAX_DOORS];
+    uint8_t             door_needs_quad[D64_MAX_DOORS];
     d64_matcen_spawn_t  matcens[8];
     d64_panel_t         panels[D64_MAX_PANELS];
+    d64_trig_spawn_t    triggers[D64_MAX_TRIGGERS];
     mat_key_t           mats[D64_MAX_MATERIALS];
     uint16_t            nmats = 0;
 
     memset(door_tmap2, 0, sizeof(door_tmap2));
     memset(door_has_tex, 0, sizeof(door_has_tex));
+    memset(door_needs_quad, 0, sizeof(door_needs_quad));
     memset(panels, 0, sizeof(panels));
+    memset(triggers, 0, sizeof(triggers));
 
     uint32_t nbatches = 0, nparts = 0, nverts = 0, nindices = 0;
     uint32_t nportals = 0, ncoll = 0;
-    uint16_t nrobots = 0, nitems = 0, ndoors = 0, nmatcens = 0, npanels = 0, nstill_bots = 0;
+    uint16_t nrobots = 0, nitems = 0, ndoors = 0, nmatcens = 0, npanels = 0, ntriggers = 0, nstill_bots = 0;
 
     int16_t lvl_min[3] = { 32767, 32767, 32767 };
     int16_t lvl_max[3] = { -32768, -32768, -32768 };
 
-    /* Collect doors, blastable walls, illusory walls, and trigger sides from RDL walls + mine. */
-    uint8_t trig_group_of[D64_RDL_MAX_TRIGGERS];
-    memset(trig_group_of, 0, sizeof(trig_group_of));
-    uint8_t next_ctrl_group = 1u;
-    if (game) {
-        for (uint16_t ti = 0; ti < game->ntriggers; ++ti) {
-            if ((game->triggers[ti].flags &
-                 (D64_RDL_TFLAG_CONTROL_DOORS | D64_RDL_TFLAG_UNLOCK_OPEN | D64_RDL_TFLAG_CLOSE_DOOR)) &&
-                next_ctrl_group <= 16u)
-                trig_group_of[ti] = next_ctrl_group++;
-        }
-    }
-
+    /* Collect portal doors, blastable walls, illusory walls, and open/closed portals from RDL walls + mine.
+     * Solid-wall WALL_OVERLAY switches live in triggers[] + panels[] without consuming door slots. */
     for (uint16_t si = 0; si < nsegs; ++si) {
         const d64_rdl_seg_t *s = &mine->segs[si];
         for (int side = 0; side < 6; ++side) {
@@ -945,8 +940,8 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 continue;
             const d64_rdl_wall_t *gw = (game && wnum < game->nwalls) ? &game->walls[wnum] : NULL;
             uint16_t partner_seg = (child < nsegs) ? child : 0xffffu;
-            /* Skip plain solid sides with no trigger and no child segment. */
-            if (partner_seg == 0xffffu && (!gw || gw->trigger == 0xffu))
+            /* Skip solid sides (no child segment); solid-wall switches are emitted in triggers[] + panels[]. */
+            if (partner_seg == 0xffffu)
                 continue;
 
             /* Find existing record for undirected (si, partner_seg) pair (or same seg+side). */
@@ -1102,49 +1097,31 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                     uint16_t wt2 = (uint16_t)(s->sides[side].tmap2 & 0x3fffu);
                     if ((wt1 < tbl->ntmaps && (tbl->tmap_flags[wt1] & 0x04u)) ||
                         (wt2 > 0u && wt2 < tbl->ntmaps && (tbl->tmap_flags[wt2] & 0x04u))) {
-                        dr->d2_flags  |= D64_DOOR_FLAG_FORCEFIELD;
-                        dr->key_flags |= D64_DOOR_FLAG_LOCKED;
+                        dr->d2_flags |= D64_DOOR_FLAG_FORCEFIELD;
+                        if (gw->type != D64_WALL_OPEN && dr->wall_type != D64_WALL_OPEN)
+                            dr->key_flags |= D64_DOOR_FLAG_LOCKED;
                     }
                 }
                 if (gw->flags & D64_RDL_WFLAG_DOOR_OPENED) dr->initial_open = 1u;
                 if (gw->type == D64_WALL_BLASTABLE && dr->hp == 0) dr->hp = 60;
                 if (gw->trigger != 0xffu && gw->trigger < game->ntriggers) {
                     const d64_rdl_trigger_t *tr = &game->triggers[gw->trigger];
-                    if (tr->flags & D64_RDL_TFLAG_SECRET_EXIT) {
+                    if ((tr->is_d2 && tr->type == D64_TACT_SECRET_EXIT) ||
+                        (!tr->is_d2 && (tr->flags & D64_RDL_TFLAG_SECRET_EXIT))) {
                         dr->trig_kind = D64_TRIG_SECRET_EXIT;
                         dr->key_flags |= D64_DOOR_FLAG_EXIT_TRIG;
-                    } else if (tr->flags & D64_RDL_TFLAG_EXIT) {
+                    } else if ((tr->is_d2 && tr->type == D64_TACT_EXIT) ||
+                               (!tr->is_d2 && (tr->flags & D64_RDL_TFLAG_EXIT))) {
                         dr->trig_kind = D64_TRIG_EXIT;
                         dr->key_flags |= D64_DOOR_FLAG_EXIT_TRIG;
-                    } else if (tr->flags & D64_RDL_TFLAG_UNLOCK_OPEN) {
-                        dr->trig_kind = D64_TRIG_UNLOCK_OPEN;
-                        dr->key_flags |= D64_DOOR_FLAG_CTRL_TRIG;
-                        if (trig_group_of[gw->trigger])
-                            dr->trig_mask |= (uint16_t)(1u << (trig_group_of[gw->trigger] - 1u));
-                    } else if (tr->flags & D64_RDL_TFLAG_CLOSE_DOOR) {
-                        dr->trig_kind = D64_TRIG_CLOSE_DOOR;
-                        dr->key_flags |= D64_DOOR_FLAG_CTRL_TRIG;
-                        if (trig_group_of[gw->trigger])
-                            dr->trig_mask |= (uint16_t)(1u << (trig_group_of[gw->trigger] - 1u));
-                    } else if (tr->flags & D64_RDL_TFLAG_CONTROL_DOORS) {
-                        dr->trig_kind = D64_TRIG_OPEN_DOORS;
-                        dr->key_flags |= D64_DOOR_FLAG_CTRL_TRIG;
-                        if (trig_group_of[gw->trigger])
-                            dr->trig_mask |= (uint16_t)(1u << (trig_group_of[gw->trigger] - 1u));
-                    } else if (tr->flags & D64_RDL_TFLAG_LIGHT_TOGGLE) {
-                        dr->trig_kind = D64_TRIG_LIGHT_TOGGLE;
-                        dr->trig_mask = (tr->num_links > 0u && tr->seg[0] >= 0)
-                                            ? (uint16_t)tr->seg[0] : dr->seg0;
-                    } else if (tr->flags & D64_RDL_TFLAG_MATCEN) {
-                        if (dr->trig_kind == D64_TRIG_NONE)
-                            dr->trig_kind = D64_TRIG_MATCEN;
                     }
                 }
             }
         }
     }
 
-    /* Bind reactor-controlled doors and trigger-controlled doors to their target door records. */
+    /* Bind reactor-controlled doors, mark trigger-controlled doors (unlock_mask != 0 suppresses auto-close),
+     * and flag WALL_OPEN portals targeted by CLOSE_WALL / ILLUSORY_WALL / ILLUSION_ON so quads are baked. */
     if (game) {
         for (uint16_t d = 0; d < ndoors; ++d) {
             d64_door_spawn_t *dr = &doors[d];
@@ -1155,12 +1132,22 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 }
             }
             for (uint16_t ti = 0; ti < game->ntriggers; ++ti) {
-                if (!trig_group_of[ti]) continue;
                 const d64_rdl_trigger_t *tr = &game->triggers[ti];
+                int is_door_ctrl = tr->is_d2
+                    ? (tr->type == D64_TACT_OPEN_DOOR || tr->type == D64_TACT_UNLOCK_DOOR || tr->type == D64_TACT_OPEN_WALL)
+                    : ((tr->flags & D64_RDL_TFLAG_CONTROL_DOORS) != 0u);
+                int needs_quad = tr->is_d2
+                    ? (tr->type == D64_TACT_CLOSE_WALL || tr->type == D64_TACT_ILLUSORY_WALL || tr->type == D64_TACT_ILLUSION_ON)
+                    : ((tr->flags & D64_RDL_TFLAG_ILLUSION_ON) != 0u);
+                if (!is_door_ctrl && !needs_quad)
+                    continue;
                 for (uint16_t k = 0; k < tr->num_links; ++k) {
                     if ((dr->seg0 == (uint16_t)tr->seg[k] && dr->side0 == (uint8_t)tr->side[k]) ||
                         (dr->seg1 == (uint16_t)tr->seg[k] && dr->side1 == (uint8_t)tr->side[k])) {
-                        dr->unlock_mask |= (uint16_t)(1u << (trig_group_of[ti] - 1u));
+                        if (is_door_ctrl)
+                            dr->unlock_mask |= 1u;
+                        if (needs_quad)
+                            door_needs_quad[d] = 1u;
                     }
                 }
             }
@@ -1175,12 +1162,20 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
     int32_t spawn_orient[9] = { 65536, 0, 0, 0, 65536, 0, 0, 0, 65536 };
     uint32_t off_segs = 0, off_batches = 0, off_parts = 0, off_verts = 0;
     uint32_t off_indices = 0, off_portals = 0, off_coll = 0;
-    uint32_t off_robots = 0, off_items = 0, off_doors = 0, off_matcens = 0, off_panels = 0;
+    uint32_t off_robots = 0, off_items = 0, off_doors = 0, off_matcens = 0, off_panels = 0, off_triggers = 0;
     uint32_t total_lvl = 0;
+
+    typedef struct {
+        d64_panel_t p;
+        uint8_t     is_switch;
+    } cand_panel_t;
+    uint32_t max_cand_panels = (uint32_t)nsegs * 6u + 1u;
+    cand_panel_t *cand_panels = (cand_panel_t *)calloc(max_cand_panels, sizeof(*cand_panels));
+    uint32_t ncand_panels = 0u;
 
     nbatches = 0; nparts = 0; nverts = 0; nindices = 0;
     nportals = 0; ncoll = 0;
-    nrobots = 0; nitems = 0; nmatcens = 0; npanels = 0; nstill_bots = 0;
+    nrobots = 0; nitems = 0; nmatcens = 0; npanels = 0; ntriggers = 0; nstill_bots = 0;
     lvl_min[0] = lvl_min[1] = lvl_min[2] = 32767;
     lvl_max[0] = lvl_max[1] = lvl_max[2] = -32768;
     for (uint16_t d = 0; d < ndoors; ++d)
@@ -1288,13 +1283,15 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
         out->portal_count = (uint16_t)(nportals - out->portal_first);
 
         /* 2. Solid sides -> group by material into RSP parts & emit collision tris.
-         * Destructible display/monitor sides get their own dedicated single-quad batch. */
+         * Destructible display/monitor/switch/light sides get their own dedicated single-quad batch. */
         int side_mat[6];
-        const d64_pig_effect_t *side_dest_eff[6];
+        int side_dest_tmap[6];
+        int side_is_switch[6];
         for (int side = 0; side < 6; ++side) {
             uint16_t ch = s->children[side];
             int is_solid = (ch >= nsegs);
-            side_dest_eff[side] = NULL;
+            side_dest_tmap[side] = -1;
+            side_is_switch[side] = 0;
             if (!is_solid) {
                 side_mat[side] = -1;
                 continue;
@@ -1303,7 +1300,13 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             if (s->sides[side].has_tex) {
                 mt1 = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
                 mt2 = s->sides[side].tmap2;
-                side_dest_eff[side] = find_destructible_eclip(tbl, mt2);
+                side_dest_tmap[side] = find_destructible_dest_tmap(tbl, mt2);
+            }
+            if (game && s->sides[side].wall_num != D64_RDL_WALL_NONE &&
+                s->sides[side].wall_num < game->nwalls) {
+                const d64_rdl_wall_t *gw = &game->walls[s->sides[side].wall_num];
+                if (gw->trigger != 0xffu && gw->trigger < game->ntriggers)
+                    side_is_switch[side] = 1;
             }
             side_mat[side] = find_or_add_mat(mats, &nmats, tbl, mt1, mt2, 1);
         }
@@ -1313,7 +1316,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             if (side_mat[s0] < 0 || visited_side[s0])
                 continue;
             int mat_id = side_mat[s0];
-            int is_panel_batch = (side_dest_eff[s0] != NULL);
+            int is_panel_batch = (side_dest_tmap[s0] >= 0);
             uint32_t batch_part_first = nparts;
             uint32_t v_first = nverts;
             uint32_t i_first = nindices;
@@ -1323,7 +1326,7 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
             for (int side = s0; side < 6; ++side) {
                 if (side_mat[side] != mat_id) continue;
                 if (is_panel_batch && side != s0) continue;
-                if (!is_panel_batch && side_dest_eff[side] != NULL) continue;
+                if (!is_panel_batch && side_dest_tmap[side] >= 0) continue;
                 visited_side[side] = 1;
 
                 /* 4 corners for this 1x1 quad sharing exact integer segment vertices. */
@@ -1454,10 +1457,10 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 sb->part_first = (uint16_t)batch_part_first;
                 sb->part_count = (uint16_t)(nparts - batch_part_first);
                 sb->flags = 0u;
-                if (is_panel_batch && npanels < D64_MAX_PANELS) {
+                if (is_panel_batch && cand_panels && ncand_panels < max_cand_panels) {
                     uint16_t mt1 = s->sides[s0].has_tex ? (uint16_t)(s->sides[s0].tmap1 & 0x3fffu) : 0u;
                     uint16_t mt2 = s->sides[s0].has_tex ? s->sides[s0].tmap2 : 0u;
-                    uint16_t dest_tmap2 = (uint16_t)(((uint16_t)side_dest_eff[s0]->dest_bm_num & 0x3fffu) |
+                    uint16_t dest_tmap2 = (uint16_t)(((uint16_t)side_dest_tmap[s0] & 0x3fffu) |
                                                      (mt2 & 0xc000u));
                     uint16_t dest_mat = (uint16_t)find_or_add_mat(mats, &nmats, tbl, mt1, dest_tmap2, 0);
                     int32_t pcx = 0, pcy = 0, pcz = 0;
@@ -1467,15 +1470,16 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                         pcy += sv[lv][1];
                         pcz += sv[lv][2];
                     }
-                    d64_panel_t *pn = &panels[npanels++];
-                    memset(pn, 0, sizeof(*pn));
-                    pn->seg       = si;
-                    pn->batch_idx = batch_idx;
-                    pn->dest_mat  = dest_mat;
-                    pn->side      = (uint8_t)s0;
-                    pn->center[0] = (int16_t)(pcx / 4);
-                    pn->center[1] = (int16_t)(pcy / 4);
-                    pn->center[2] = (int16_t)(pcz / 4);
+                    cand_panel_t *cp = &cand_panels[ncand_panels++];
+                    memset(cp, 0, sizeof(*cp));
+                    cp->is_switch    = (uint8_t)side_is_switch[s0];
+                    cp->p.seg        = si;
+                    cp->p.batch_idx  = batch_idx;
+                    cp->p.dest_mat   = dest_mat;
+                    cp->p.side       = (uint8_t)s0;
+                    cp->p.center[0]  = (int16_t)(pcx / 4);
+                    cp->p.center[1]  = (int16_t)(pcy / 4);
+                    cp->p.center[2]  = (int16_t)(pcz / 4);
                 }
             }
         }
@@ -1484,17 +1488,32 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
         out->coll_count  = (uint16_t)(ncoll - out->coll_first);
     }
 
+    /* Prioritize WALL_OVERLAY shootable switch sides into panels[D64_MAX_PANELS] before regular panels. */
+    if (cand_panels) {
+        for (int pass = 0; pass < 2; ++pass) {
+            for (uint32_t ci = 0u; ci < ncand_panels && npanels < D64_MAX_PANELS; ++ci) {
+                if ((pass == 0) != (cand_panels[ci].is_switch != 0u))
+                    continue;
+                panels[npanels++] = cand_panels[ci].p;
+            }
+        }
+        free(cand_panels);
+        cand_panels = NULL;
+    }
+
     /* Bake static world-space textured 4-corner portal quads for doors, fans/grates,
-     * blastable walls, and textured illusion forcefields directly into DLVL parts[]. */
+     * blastable walls, textured illusion forcefields, and WALL_OPEN portals targeted by CLOSE_WALL/ILLUSORY_WALL. */
     for (uint16_t d = 0; d < ndoors; ++d) {
         d64_door_spawn_t *dr = &doors[d];
-        if (dr->wall_type == D64_WALL_OPEN)
+        if (dr->wall_type == D64_WALL_OVERLAY)
+            continue;
+        if (dr->wall_type == D64_WALL_OPEN && !door_needs_quad[d])
             continue;
         const d64_rdl_side_t *ds = (dr->seg0 < nsegs && dr->side0 < 6u)
             ? &mine->segs[dr->seg0].sides[dr->side0] : NULL;
         const d64_rdl_side_t *ds1 = (dr->seg1 < nsegs && dr->side1 < 6u)
             ? &mine->segs[dr->seg1].sides[dr->side1] : NULL;
-        if (dr->wall_type == D64_WALL_ILLUSION &&
+        if ((dr->wall_type == D64_WALL_ILLUSION || dr->wall_type == D64_WALL_OPEN) &&
             !(ds && ds->has_tex) && !(ds1 && ds1->has_tex))
             continue;
         if ((!ds || !ds->has_tex) && ds1 && ds1->has_tex)
@@ -1664,6 +1683,150 @@ static int cook_level(uint16_t level_idx, const d64_hog_t *hog, const d64_rdl_mi
                 matcens[nmatcens].segnum      = si;
                 matcens[nmatcens].pad         = 0u;
                 nmatcens++;
+            }
+        }
+    }
+
+    /* Cook explicit per-face trigger table (d64_trig_spawn_t, up to D64_MAX_TRIGGERS = 64).
+     * Emits one entry per wall (seg, side) with gw->trigger != 0xff so opposite sides of a
+     * portal carry independent directional triggers and solid-wall WALL_OVERLAY switches work cleanly. */
+    if (game) {
+        for (uint16_t si = 0; si < nsegs; ++si) {
+            const d64_rdl_seg_t *s = &mine->segs[si];
+            for (int side = 0; side < 6; ++side) {
+                uint8_t wnum = s->sides[side].wall_num;
+                if (wnum == D64_RDL_WALL_NONE || wnum >= game->nwalls)
+                    continue;
+                const d64_rdl_wall_t *gw = &game->walls[wnum];
+                if (gw->trigger == 0xffu || gw->trigger >= game->ntriggers)
+                    continue;
+                const d64_rdl_trigger_t *rtr = &game->triggers[gw->trigger];
+                uint8_t action = 0xffu;
+                uint8_t tflags = 0u;
+                if (rtr->is_d2) {
+                    if (rtr->type > D64_TACT_LIGHT_ON)
+                        continue;
+                    action = rtr->type;
+                    if (rtr->behav_flags & 0x01u) tflags |= D64_TFLAG_NO_MESSAGE;
+                    if (rtr->behav_flags & 0x02u) tflags |= D64_TFLAG_ONE_SHOT;
+                } else {
+                    if (rtr->flags & D64_RDL_TFLAG_SECRET_EXIT)      action = D64_TACT_SECRET_EXIT;
+                    else if (rtr->flags & D64_RDL_TFLAG_EXIT)        action = D64_TACT_EXIT;
+                    else if (rtr->flags & D64_RDL_TFLAG_CONTROL_DOORS) action = D64_TACT_OPEN_DOOR;
+                    else if (rtr->flags & D64_RDL_TFLAG_MATCEN)      action = D64_TACT_MATCEN;
+                    else if (rtr->flags & D64_RDL_TFLAG_ILLUSION_OFF) action = D64_TACT_ILLUSION_OFF;
+                    else if (rtr->flags & D64_RDL_TFLAG_ILLUSION_ON) action = D64_TACT_ILLUSION_ON;
+                    else continue;
+                    if (rtr->flags & D64_RDL_TFLAG_ONE_SHOT) tflags |= D64_TFLAG_ONE_SHOT;
+                }
+                if (ntriggers >= D64_MAX_TRIGGERS) {
+                    printf("cook: warning: level %u trigger cap (%u) exceeded at seg %u:%d\n",
+                           level_idx, D64_MAX_TRIGGERS, si, side);
+                    continue;
+                }
+
+                uint16_t src_door_idx = 0xffffu;
+                uint16_t child = s->children[side];
+                if (child < nsegs) {
+                    for (uint16_t d = 0; d < ndoors; ++d) {
+                        if ((doors[d].seg0 == si && doors[d].side0 == (uint8_t)side) ||
+                            (doors[d].seg1 == si && doors[d].side1 == (uint8_t)side)) {
+                            src_door_idx = d;
+                            break;
+                        }
+                    }
+                    if (src_door_idx == 0xffffu) {
+                        for (uint16_t d = 0; d < ndoors; ++d) {
+                            if ((doors[d].seg0 == si && doors[d].seg1 == child) ||
+                                (doors[d].seg0 == child && doors[d].seg1 == si)) {
+                                src_door_idx = d;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                uint16_t src_panel_idx = 0xffffu;
+                for (uint16_t pi = 0; pi < npanels; ++pi) {
+                    if (panels[pi].seg == si && panels[pi].side == (uint8_t)side) {
+                        src_panel_idx = pi;
+                        break;
+                    }
+                }
+
+                int dest_tmap = s->sides[side].has_tex
+                    ? find_destructible_dest_tmap(tbl, s->sides[side].tmap2) : -1;
+                uint16_t dest_mat = 0xffffu;
+                if (gw->type == D64_WALL_OVERLAY) {
+                    tflags |= D64_TFLAG_SHOOTABLE;
+                    if (src_panel_idx == 0xffffu && dest_tmap >= 0 && s->sides[side].has_tex) {
+                        uint16_t mt1 = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
+                        uint16_t mt2 = s->sides[side].tmap2;
+                        uint16_t dest_tmap2 = (uint16_t)(((uint16_t)dest_tmap & 0x3fffu) | (mt2 & 0xc000u));
+                        dest_mat = (uint16_t)find_or_add_mat(mats, &nmats, tbl, mt1, dest_tmap2, 0);
+                    }
+                } else if (gw->type == D64_WALL_CLOSED && dest_tmap >= 0) {
+                    tflags |= D64_TFLAG_SHOOTABLE;
+                    if (s->sides[side].has_tex) {
+                        uint16_t mt1 = (uint16_t)(s->sides[side].tmap1 & 0x3fffu);
+                        uint16_t mt2 = s->sides[side].tmap2;
+                        uint16_t dest_tmap2 = (uint16_t)(((uint16_t)dest_tmap & 0x3fffu) | (mt2 & 0xc000u));
+                        dest_mat = (uint16_t)find_or_add_mat(mats, &nmats, tbl, mt1, dest_tmap2, 0);
+                    }
+                }
+
+                int32_t tcx = 0, tcy = 0, tcz = 0;
+                for (int c = 0; c < 4; ++c) {
+                    const d64_rdl_vert_t *rv = &mine->verts[s->verts[k_side_verts[side][c]]];
+                    tcx += (int16_t)D64_RDL_F2I(rv->x);
+                    tcy += (int16_t)D64_RDL_F2I(rv->y);
+                    tcz += (int16_t)D64_RDL_F2I(rv->z);
+                }
+
+                d64_trig_spawn_t *out_tr = &triggers[ntriggers++];
+                memset(out_tr, 0, sizeof(*out_tr));
+                out_tr->src_seg       = si;
+                out_tr->src_side      = (uint8_t)side;
+                out_tr->action        = action;
+                out_tr->flags         = tflags;
+                out_tr->src_door_idx  = src_door_idx;
+                out_tr->src_panel_idx = src_panel_idx;
+                out_tr->dest_mat      = dest_mat;
+                out_tr->src_center[0] = (int16_t)(tcx / 4);
+                out_tr->src_center[1] = (int16_t)(tcy / 4);
+                out_tr->src_center[2] = (int16_t)(tcz / 4);
+                for (unsigned k = 0; k < D64_MAX_TRIG_LINKS; ++k)
+                    out_tr->targets[k] = 0xffffu;
+
+                uint16_t nl = rtr->num_links;
+                if (nl > D64_MAX_TRIG_LINKS)
+                    nl = D64_MAX_TRIG_LINKS;
+                out_tr->nlinks = (uint8_t)nl;
+                for (uint16_t k = 0; k < nl; ++k) {
+                    int16_t tseg = rtr->seg[k];
+                    int16_t tside = rtr->side[k];
+                    uint16_t tgt = 0xffffu;
+                    if (action == D64_TACT_MATCEN) {
+                        for (uint16_t m = 0; m < nmatcens; ++m) {
+                            if (matcens[m].segnum == (uint16_t)tseg) {
+                                tgt = m;
+                                break;
+                            }
+                        }
+                    } else if (action == D64_TACT_LIGHT_OFF || action == D64_TACT_LIGHT_ON) {
+                        if (tseg >= 0 && (uint16_t)tseg < nsegs)
+                            tgt = (uint16_t)tseg;
+                    } else if (action != D64_TACT_EXIT && action != D64_TACT_SECRET_EXIT) {
+                        for (uint16_t d = 0; d < ndoors; ++d) {
+                            if ((doors[d].seg0 == (uint16_t)tseg && doors[d].side0 == (uint8_t)tside) ||
+                                (doors[d].seg1 == (uint16_t)tseg && doors[d].side1 == (uint8_t)tside)) {
+                                tgt = d;
+                                break;
+                            }
+                        }
+                    }
+                    out_tr->targets[k] = tgt;
+                }
             }
         }
     }
@@ -1908,8 +2071,9 @@ found_exit_seg:
     off_items   = align16(off_robots + nrobots * (uint32_t)sizeof(d64_entity_spawn_t));
     off_doors   = align16(off_items + nitems * (uint32_t)sizeof(d64_entity_spawn_t));
     off_matcens = align16(off_doors + ndoors * (uint32_t)sizeof(d64_door_spawn_t));
-    off_panels  = align16(off_matcens + nmatcens * (uint32_t)sizeof(d64_matcen_spawn_t));
-    total_lvl   = align16(off_panels + npanels * (uint32_t)sizeof(d64_panel_t));
+    off_panels   = align16(off_matcens + nmatcens * (uint32_t)sizeof(d64_matcen_spawn_t));
+    off_triggers = align16(off_panels + npanels * (uint32_t)sizeof(d64_panel_t));
+    total_lvl    = align16(off_triggers + ntriggers * (uint32_t)sizeof(d64_trig_spawn_t));
 
     if (total_lvl > 768u * 1024u) {
         printf("cook: level %u DLVL exceeds 768 KiB (%u bytes)\n", level_idx, total_lvl);
@@ -1949,10 +2113,14 @@ found_exit_seg:
     lh->off_items   = be32(off_items);
     lh->off_doors   = be32(off_doors);
     lh->total_bytes = be32(total_lvl);
-    lh->nmatcens    = be16(nmatcens);
-    lh->npanels     = be16(npanels);
-    lh->off_matcens = be32(off_matcens);
-    lh->off_panels  = be32(off_panels);
+    lh->nmatcens     = be16(nmatcens);
+    lh->npanels      = be16(npanels);
+    lh->off_matcens  = be32(off_matcens);
+    lh->off_panels   = be32(off_panels);
+    lh->ntriggers    = be16(ntriggers);
+    lh->pad_trig     = 0u;
+    lh->off_triggers = be32(off_triggers);
+    lh->pad_hdr      = 0u;
     lh->exit_ext.valid     = be16(ext.valid);
     lh->exit_ext.exit_seg  = be16(ext.exit_seg);
     lh->exit_ext.exit_side = ext.exit_side;
@@ -2132,6 +2300,25 @@ found_exit_seg:
         }
     }
 
+    if (ntriggers > 0u) {
+        d64_trig_spawn_t *otr = (d64_trig_spawn_t *)(lbuf + off_triggers);
+        for (uint16_t i = 0; i < ntriggers; ++i) {
+            otr[i].src_seg       = be16(triggers[i].src_seg);
+            otr[i].src_side      = triggers[i].src_side;
+            otr[i].action        = triggers[i].action;
+            otr[i].flags         = triggers[i].flags;
+            otr[i].nlinks        = triggers[i].nlinks;
+            otr[i].src_door_idx  = be16(triggers[i].src_door_idx);
+            otr[i].src_panel_idx = be16(triggers[i].src_panel_idx);
+            otr[i].dest_mat      = be16(triggers[i].dest_mat);
+            for (int k = 0; k < 3; ++k)
+                otr[i].src_center[k] = bes16(triggers[i].src_center[k]);
+            for (unsigned k = 0; k < D64_MAX_TRIG_LINKS; ++k)
+                otr[i].targets[k] = be16(triggers[i].targets[k]);
+            otr[i].pad = 0u;
+        }
+    }
+
     pack_add(D64_FID_LVL_BASE + level_idx, lbuf, total_lvl);
 
     /* Cook DTEX: 64x64 CI4 + 32B TLUT per material (2080 B each!), plus exterior terrain & sky. */
@@ -2256,8 +2443,8 @@ found_exit_seg:
     }
     pack_add(D64_FID_TEX_BASE + level_idx, tbuf, total_tex);
 
-    printf("  level %u: segs=%u parts=%u verts=%u portals=%u coll=%u mats=%u bots=%u still=%u items=%u doors=%u mc=%u panels=%u ext_seg=%u (%s/%s) (DLVL=%uB DTEX=%uB)\n",
-           level_idx, nsegs, nparts, nverts, nportals, ncoll, total_mats, nrobots, nstill_bots, nitems, ndoors, nmatcens, npanels,
+    printf("  level %u: segs=%u parts=%u verts=%u portals=%u coll=%u mats=%u bots=%u still=%u items=%u doors=%u mc=%u panels=%u trigs=%u ext_seg=%u (%s/%s) (DLVL=%uB DTEX=%uB)\n",
+           level_idx, nsegs, nparts, nverts, nportals, ncoll, total_mats, nrobots, nstill_bots, nitems, ndoors, nmatcens, npanels, ntriggers,
            (unsigned)ext.exit_seg, ext_cfg.terrain_bm, ext_cfg.sat_bm, total_lvl, total_tex);
 
     free(segs); free(batches); free(parts); free(verts); free(indices); free(portals); free(coll);
@@ -3585,7 +3772,9 @@ static void cook_robots(const d64_pig_tables_t *tbl, int is_d2,
                 if (src->kamikaze)     rd[r].d2_flags |= D64_ROB_D2_KAMIKAZE;
                 if (src->energy_drain) rd[r].d2_flags |= D64_ROB_D2_EDRAIN;
             }
-            rd[r].energy_blobs   = is_d2 ? src->energy_blobs : 0u;
+            rd[r].energy_blobs   = is_d2
+                                       ? (uint8_t)(((src->smart_blobs & 0x0fu) << 4) | (src->energy_blobs & 0x0fu))
+                                       : 0u;
             rd[r].badass         = is_d2 ? src->badass : 0u;
             for (int d = 0; d < 5; ++d) {
                 int32_t fov = src->fov[d] >> 2;

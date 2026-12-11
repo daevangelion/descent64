@@ -136,7 +136,37 @@
 
 ---
 
+## 5b. Additional Weapon Parity Rules (D1 & D2)
+
+`[data]` `[spec]` Close all remaining weapon/projectile edge cases verified against `DESCENT2.HAM`:
+1. **Energy Weapons Bounce Off Active Forcefields**:
+   - When a player energy weapon (`!sh->is_matter` and `sh->kind != D64_SHOT_FLARE`) hits an active forcefield portal (`(dr->d2_flags & D64_DOOR_FLAG_FORCEFIELD) && dr->wall_type == D64_WALL_CLOSED && dr->state == 0u`), reflect velocity `v' = v - 2*(v·n)*n` off `pt->plane_n`, nudge `sh->pos` off the plane, emit `D64_SFX_HIT` + spark FX, and subtract `15` ticks from `sh->ttl` (so bolts cannot bounce forever between facing forcefields). Matter weapons (`is_matter == 1`) and Flares do NOT bounce off forcefields.
+2. **Omega Cannon vs Walls, Switches, Doors, Blastable Walls & PvP Players**:
+   - In addition to locking onto visible hostile robots within its `25°` cone & `100 u` range, allow Omega to lock onto hostile PvP players in Anarchy/Team Anarchy (scaled by D2 `multi_damage_scale = 0.50×`).
+   - When no robot/PvP target is locked, ray-march along `sh->orient.f` up to `100 u` (4 u steps, tracking `seg` through open portals): on hitting a solid wall (`s->coll[]`) or blocking portal (`s->portal[]`), snap `omega_bolt_p1` to the impact point, run `check_shot_hit_side()` (firing shootable switches & breaking panels!), damage `WALL_BLASTABLE`, or call `try_open_door()` on unlocked `WALL_DOOR`!
+3. **Explosive Weapon Expiration (`sh->ttl == 0`)**:
+   - Whenever an active projectile with `sh->splash > 0u` OR `kind` in `{D64_SHOT_SMART, D64_SHOT_PROX, D64_SHOT_SMART_MINE, D64_SHOT_EARTHSHAKER, D64_SHOT_FLASH}` expires (`sh->ttl == 0u`), call `detonate_shot(lvl, sh, sh->pos)` instead of silently deleting it!
+4. **D2 Robot Special Weapons (`robot_shot_kind` & `fire_robot_weapon`)**:
+   - `W44` / `W45` (Robot Phoenix / Super-Phoenix): map to `D64_SHOT_PHOENIX` and set `bounces_left = 2u` (robot shots bounce off both solid walls AND closed portals while `bounces_left > 0`!).
+   - `W50` (Robot Flash Missile): map to `D64_SHOT_FLASH`.
+   - `W51` (Robot Prox Bomb) & `W53` (Robot Smart Mine, Boss 22): map to `D64_SHOT_PROX` / `D64_SHOT_SMART_MINE`; drop at gentle drift velocity (do NOT clamp speed up to `40 u/s`), `arm_ticks = 30u`, `ttl = 900u`, and allow robot-owned mines (`sh->owner == SHOT_OWNER_ROBOT`) to detonate when an alive player enters trigger radius (`14 u` Prox / `18 u` Smart Mine)!
+   - `W52` (Robot Gauss): map to `D64_SHOT_GAUSS`.
+   - `W55` (Robot Mercury): map to `D64_SHOT_MERCURY`.
+   - `W57` (Robot Smart Missile): map to `D64_SHOT_SMART` (spawns `W29` smart children!).
+5. **D2 `energy_blobs` (All Robots) & `smart_blobs` (On Death)**:
+   - Pack `smart_blobs` (`0..15`) into the high nibble of `d64_rob_def_t.energy_blobs` (`(smart_blobs << 4) | (energy_blobs & 0x0F)` — zero struct size change!).
+   - When ANY active robot with `(energy_blobs & 0x0F) > 0` (including non-boss `R34`, `R40`, `R54` and bosses `R31`, `R52`, `R62`, `R64`) takes a hit from a player energy weapon (`!is_matter`), probabilistically release `1..2` homing `W29` (`D64_SHOT_SMART_PLASMA`) blobs!
+   - When a robot with `(energy_blobs >> 4) > 0` (`R24`, `R59`, `smart_blobs = 4`) is destroyed, release `smart_blobs` homing `W29` (`D64_SHOT_SMART_PLASMA`) blobs around its death position!
+6. **Guided Missile Glancing Bounce, D2 PvP Weapon Scaling, Flash Player Blind & D2 Zero-Energy Flares**:
+   - Guided Missile (`D64_SHOT_GUIDED`): starts with `bounces_left = 1u`; if it hits a wall at a glancing angle (`dot(dir, n) > -10922`, i.e. `> -1/6`), bounce once cleanly instead of detonating; on a direct hit (`<= -1/6`), clear `bounces_left = 0` and detonate!
+   - D2 Multiplayer `multi_damage_scale`: in non-coop PvP, scale Helix by `3/4` (`0.75×`), Phoenix by `3/5` (`0.60×`), Omega by `1/2` (`0.50×`), matching `DESCENT2.HAM`.
+   - Flash Missile (`D64_SHOT_FLASH`): in addition to blinding robots within `80 u`, blind any alive player within `80 u` with LOS (`pl->flash_ticks = 45..75`, scaled by proximity; enemy Flash missiles or PvP Flash missiles).
+   - Flares: on `D64_GAME_FLAG_D2`, allow firing Flares even when `sh->energy == 0` (draining `1` energy if `energy > 0`, otherwise free); in both D1 and D2, Flares trigger shootable switches and open unlocked doors on impact!
+
+---
+
 ## 6. Verification (`selftest-d2`)
 
-- Add `verify_d2_gameplay()` (`selftest-d2`) in `engine/core/app.c` (runs when `D64_GAME_FLAG_D2`) verifying:
-  - Phoenix wall bounce (`bounces_left` decrements and velocity reflects), Helix 5-bolt fan spawn, Flash missile robot blinding, Afterburner speed boost & charge drain, Guide-Bot friendliness & pathfinding, Thief-Bot item steal & drop on death, Forcefield switch disable, D2 Spreadfire (`W12` dmg=9), Fusion `2.0×` charge cap, enemy Smart child `W29` damage, linear splash falloff + LOS, and D2 Quad Laser `0.75×` scaling!
+- Expand `verify_d2_gameplay()` (`selftest-d2`) in `engine/core/app.c` (runs when `D64_GAME_FLAG_D2`) verifying:
+  - Phoenix wall bounce (`bounces_left` decrements and velocity reflects), Helix 5-bolt fan spawn, Flash missile robot blinding, Afterburner speed boost & charge drain, Guide-Bot friendliness & pathfinding, Thief-Bot item steal & drop on death, Forcefield energy-bolt bounce & switch disable, D2 Spreadfire (`W12` dmg=9), Fusion `2.0×` charge cap, enemy Smart child `W29` damage, linear splash falloff + LOS, D2 Quad Laser `0.75×` scaling,
+  - **D2 Trigger & Switch Integrity**: verify `lvl->hdr->ntriggers > 0`, shooting a `WALL_OVERLAY` solid-wall switch fires its trigger & breaks its switch panel, crossing a fly-through portal fires its directional trigger (and does NOT fire on proximity without crossing), `OPEN_WALL`/`CLOSE_WALL` toggle a wall/forcefield cleanly, `UNLOCK_DOOR` unlocks a locked door, `MATCEN` activates its exact linked matcen segment, Omega beam hits a shootable switch, and explosive `ttl == 0` calls `detonate_shot()`!

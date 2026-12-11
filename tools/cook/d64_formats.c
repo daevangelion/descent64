@@ -2896,7 +2896,9 @@ int d64_rdl_parse_game(const uint8_t *buf, size_t len, d64_rdl_game_t *out)
                     break;
                 const uint8_t *p = buf + off;
                 d64_rdl_trigger_t *t = &out->triggers[out->ntriggers++];
-                t->type = p[0];
+                t->type        = p[0];
+                t->behav_flags = p[1];
+                t->is_d2       = 1u;
                 uint16_t nf = 0u;
                 if (t->type == 0u)
                     nf |= D64_RDL_TFLAG_CONTROL_DOORS;
@@ -2910,10 +2912,14 @@ int d64_rdl_parse_game(const uint8_t *buf, size_t len, d64_rdl_game_t *out)
                     nf |= D64_RDL_TFLAG_SECRET_EXIT;
                 else if (t->type == 5u)
                     nf |= D64_RDL_TFLAG_ILLUSION_OFF;
+                else if (t->type == 6u)
+                    nf |= D64_RDL_TFLAG_ILLUSION_ON;
                 else if (t->type == 7u || t->type == 9u || t->type == 11u)
                     nf |= D64_RDL_TFLAG_UNLOCK_OPEN;
                 else if (t->type == 12u || t->type == 13u)
                     nf |= D64_RDL_TFLAG_LIGHT_TOGGLE;
+                if (t->behav_flags & 0x02u)
+                    nf |= D64_RDL_TFLAG_ONE_SHOT;
                 t->flags = nf;
                 int8_t nl_s = (int8_t)p[2];
                 uint16_t nl = (nl_s > 0) ? (uint16_t)nl_s : 0u;
@@ -2933,9 +2939,11 @@ int d64_rdl_parse_game(const uint8_t *buf, size_t len, d64_rdl_game_t *out)
                     break;
                 const uint8_t *p = buf + off;
                 d64_rdl_trigger_t *t = &out->triggers[out->ntriggers++];
-                t->type      = p[0];
-                t->flags     = rd_u16_le(p + 1u);
-                t->num_links = rd_u16_le(p + 12u);
+                t->type        = p[0];
+                t->flags       = rd_u16_le(p + 1u);
+                t->behav_flags = (t->flags & D64_RDL_TFLAG_ONE_SHOT) ? 0x02u : 0u;
+                t->is_d2       = 0u;
+                t->num_links   = rd_u16_le(p + 12u);
                 if (t->num_links > D64_RDL_MAX_LINKS)
                     t->num_links = D64_RDL_MAX_LINKS;
                 for (uint16_t k = 0; k < t->num_links; ++k) {

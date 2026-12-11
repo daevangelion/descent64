@@ -229,7 +229,34 @@ enum {
     D64_ENT_FLAG_HAS_CONTAINS = 1u << 2
 };
 
-#define D64_MAX_PANELS 32u
+#define D64_MAX_PANELS     192u
+#define D64_MAX_TRIGGERS   64u
+#define D64_MAX_TRIG_LINKS 10u
+
+/* Authentic D1 & D2 trigger actions (d64_trig_spawn_t.action). */
+enum {
+    D64_TACT_OPEN_DOOR     = 0u,
+    D64_TACT_CLOSE_DOOR    = 1u,
+    D64_TACT_MATCEN        = 2u,
+    D64_TACT_EXIT          = 3u,
+    D64_TACT_SECRET_EXIT   = 4u,
+    D64_TACT_ILLUSION_OFF  = 5u,
+    D64_TACT_ILLUSION_ON   = 6u,
+    D64_TACT_UNLOCK_DOOR   = 7u,
+    D64_TACT_LOCK_DOOR     = 8u,
+    D64_TACT_OPEN_WALL     = 9u,
+    D64_TACT_CLOSE_WALL    = 10u,
+    D64_TACT_ILLUSORY_WALL = 11u,
+    D64_TACT_LIGHT_OFF     = 12u,
+    D64_TACT_LIGHT_ON      = 13u
+};
+
+/* Cooked trigger behavior flags (d64_trig_spawn_t.flags). */
+enum {
+    D64_TFLAG_NO_MESSAGE = 1u << 0,
+    D64_TFLAG_ONE_SHOT   = 1u << 1,
+    D64_TFLAG_SHOOTABLE  = 1u << 2
+};
 
 /* Trigger kinds on door/wall records. */
 enum {
@@ -328,7 +355,10 @@ typedef struct {
     uint16_t npanels;
     uint32_t off_matcens;
     uint32_t off_panels;
-    uint32_t pad_hdr[3];
+    uint16_t ntriggers;
+    uint16_t pad_trig;
+    uint32_t off_triggers;
+    uint32_t pad_hdr;
     d64_exit_exterior_t exit_ext;
 } d64_lvl_hdr_t;
 
@@ -437,6 +467,23 @@ typedef struct d64_panel_s {
     int16_t  center[3];
     int16_t  pad2;
 } d64_panel_t;
+
+/* Cooked per-face trigger record (40 bytes, big-endian on cart). */
+typedef struct d64_trig_spawn_s {
+    uint16_t src_seg;
+    uint8_t  src_side;
+    uint8_t  action;
+    uint8_t  flags;
+    uint8_t  nlinks;
+    uint16_t src_door_idx;
+    uint16_t src_panel_idx;
+    uint16_t dest_mat;
+    int16_t  src_center[3];
+    uint16_t targets[D64_MAX_TRIG_LINKS];
+    uint16_t pad;
+} d64_trig_spawn_t;
+
+extern char d64_chk_trig_spawn_size[(sizeof(d64_trig_spawn_t) == 40u) ? 1 : -1];
 
 /* Cooked Texture Bank (DTEX, 16-byte aligned).
  * Stores N materials, each 64x64 CI4 (2048 B texels + 32 B RGBA5551 TLUT = 2080 B)
@@ -554,7 +601,7 @@ typedef struct {
     uint8_t  evade[5];
     uint8_t  weapon_type2; /* 0xff = none, else D2 secondary robot weapon */
     uint8_t  d2_flags;     /* D64_ROB_D2_* */
-    uint8_t  energy_blobs; /* D2 boss energy_blobs burst count */
+    uint8_t  energy_blobs; /* low nibble: D2 energy_blobs, high nibble: D2 smart_blobs */
     uint8_t  badass;       /* D2 death explosion radius/damage scale (0 = none) */
 } d64_rob_def_t;
 

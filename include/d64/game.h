@@ -286,10 +286,11 @@ typedef struct {
     uint32_t robot_flags_hi;
     uint16_t seg;
     uint16_t timer;
+    uint16_t cooldown;
     uint8_t  active;
     uint8_t  remaining;
     uint8_t  robot_type;
-    uint8_t  pad;
+    uint8_t  pad[3];
 } d64_matcen_t;
 
 typedef struct {
@@ -385,7 +386,8 @@ typedef struct {
     uint32_t    items_collected;
     uint32_t    doors_opened;
     uint32_t    pvp_frags;
-    uint32_t    panel_broken_mask;
+    uint8_t     panel_broken[(D64_MAX_PANELS + 7u) / 8u];
+    uint8_t     trig_disabled[D64_MAX_TRIGGERS];
     uint8_t     exit_seq_active;     /* 0 = normal, 1 = exit sequence active */
     uint8_t     exit_stage;          /* D64_EXIT_* (1..4) */
     uint8_t     exit_chain_len;
@@ -431,6 +433,21 @@ uint32_t d64_game_hash(void);
 int  d64_game_save_pack(const d64_level_view_t *lvl, const d64_game_state_t *st,
                         uint8_t *buf, uint32_t cap, uint32_t *out_len);
 int  d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32_t len);
+
+/* Panel bitset helpers (192 destructible panels/switches/lights per level). */
+static inline int d64_panel_is_broken(const d64_game_state_t *st, uint16_t pi)
+{
+    if (!st || pi >= D64_MAX_PANELS)
+        return 0;
+    return (st->panel_broken[pi >> 3] & (uint8_t)(1u << (pi & 7u))) != 0u;
+}
+
+static inline void d64_panel_set_broken(d64_game_state_t *st, uint16_t pi)
+{
+    if (!st || pi >= D64_MAX_PANELS)
+        return;
+    st->panel_broken[pi >> 3] |= (uint8_t)(1u << (pi & 7u));
+}
 
 /* Visibility door-blocking predicate: blocks portals ONLY while fully closed (state == 0 && open_frac == 0). */
 int d64_door_blocks_vis(const d64_game_state_t *st, uint8_t door_idx);

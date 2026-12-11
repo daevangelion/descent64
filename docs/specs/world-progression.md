@@ -270,3 +270,61 @@ Because the N64 RDP edge walker always rasterizes triangles top-to-bottom starti
 - L21–L24 (Puuma Sphere): `N'NERI RING`, `KWOD A'RIOR`, `IWIHML`, `TYCHO BRAHE`
 - S1–S6: `SEGMENT CITY`, `HURDLE CHASE`, `MEPHISTO HARDCORE`, `GALACIA CAVERNS`, `ASCENT LEVEL 1`, `CHAIN REACTION`
 - D1 S1–S3: `ASTEROID SECRET BASE`, `ASTEROID MILITARY DEPOT`, `ASTEROID FORTRESS`
+
+---
+
+## 12. Authentic D1 & D2 Trigger Table, Shootable Switches & Segment-Crossing Activation
+
+`[data]` `[spec]` Descent 2 levels contain up to `44` distinct triggers per level (23 of 30 D2 levels exceed 16 triggers; D1 Level 21 has 17), `31` paired portal faces carry **different** triggers on side A vs side B, `233` `WALL_OVERLAY` (`type=6`) shootable switches reside on **solid** walls (`child == -1`), `2` `WALL_CLOSED` (`type=5`) portal faces carry shootable switch overlays (`d2leva-4` `0:2`, `d2levf-4` `348:5`), `53` `CLOSE_WALL` triggers close an initially `WALL_OPEN` (`type=4`) passage or reactivate a forcefield, and up to `156` destructible panels/switches/lights appear in a single level.
+
+### 12.1 Cooked Per-Level Trigger Table (`d64_trig_spawn_t`, zero 16-group cap)
+- Replace the 16-bit `trig_mask` / `unlock_mask` bitmask with a dedicated cooked trigger array `lvl->triggers[0 .. hdr->ntriggers - 1]` (`D64_MAX_TRIGGERS = 64u`, `D64_MAX_TRIG_LINKS = 10u`) stored in `DLVL` via the reserved header fields (`uint16_t ntriggers, uint16_t pad_trig, uint32_t off_triggers`) — keeping `sizeof(d64_lvl_hdr_t)` unchanged.
+- Each `d64_trig_spawn_t` (`40` bytes, big-endian on cart, byte-swapped in `load_level.c`) encodes ONE `(src_seg, src_side)` trigger attachment:
+  - `uint16_t src_seg`, `uint8_t src_side` (`0..5`): exact source face! When opposite sides of a portal carry two different triggers (e.g., `OPEN_WALL` entering vs `CLOSE_WALL` leaving), BOTH sides emit their own `d64_trig_spawn_t` entry.
+  - `uint8_t action` (`D64_TACT_*`):
+    - `0 = D64_TACT_OPEN_DOOR` (D1 `CONTROL_DOORS` / D2 `0`): opens linked `WALL_DOOR` or destroys linked `WALL_BLASTABLE`!
+    - `1 = D64_TACT_CLOSE_DOOR` (D2 `1`): animates closing linked open `WALL_DOOR` if unobstructed (`state = 3u`).
+    - `2 = D64_TACT_MATCEN` (D1 `MATCEN` / D2 `2`): activates the EXACT linked `matcens[targets[k]]`!
+    - `3 = D64_TACT_EXIT` (D1 `EXIT` / D2 `3`): starts mine exit sequence once reactor/boss is destroyed (or level has none).
+    - `4 = D64_TACT_SECRET_EXIT` (D1 `SECRET_EXIT` / D2 `4`): enters secret level (D2: immediately; D1: requires reactor destroyed).
+    - `5 = D64_TACT_ILLUSION_OFF` (D1 `ILLUSION_OFF` / D2 `5`): turns linked `WALL_ILLUSION` off (`wall_type = D64_WALL_OPEN`, `see_through = 0`, invisible & passable).
+    - `6 = D64_TACT_ILLUSION_ON` (D1 `ILLUSION_ON` / D2 `6`): turns linked illusion wall on (`wall_type = D64_WALL_ILLUSION`, `see_through = 1`, visible & passable).
+    - `7 = D64_TACT_UNLOCK_DOOR` (D2 `7`): unlocks linked doors (`key_flags &= ~(D64_DOOR_FLAG_LOCKED | D64_KEY_BLUE | D64_KEY_GOLD | D64_KEY_RED)`), without force-opening them.
+    - `8 = D64_TACT_LOCK_DOOR` (D2 `8`): locks linked doors (`key_flags |= D64_DOOR_FLAG_LOCKED`).
+    - `9 = D64_TACT_OPEN_WALL` (D2 `9`): opens linked `WALL_CLOSED` / `WALL_CLOAKED` (or closed forcefield) by setting `wall_type = D64_WALL_OPEN`, `state = 2u`, `open_frac = 30u`, `close_timer = 0u`, `key_flags &= ~(D64_DOOR_FLAG_LOCKED | D64_DOOR_FLAG_AUTO)` while **preserving** `d2_flags & D64_DOOR_FLAG_FORCEFIELD` so a later `CLOSE_WALL` can re-enable the forcefield!
+    - `10 = D64_TACT_CLOSE_WALL` (D2 `10`): closes linked `WALL_OPEN` / `WALL_ILLUSION` by setting `wall_type = D64_WALL_CLOSED`, `state = 0u`, `open_frac = 0u`, `close_timer = 0u`, `key_flags |= D64_DOOR_FLAG_LOCKED` (re-activating `D64_DOOR_FLAG_FORCEFIELD` if flagged!).
+    - `11 = D64_TACT_ILLUSORY_WALL` (D2 `11`): sets linked wall to `wall_type = D64_WALL_ILLUSION`, `see_through = 1u`, `state = 2u`, `open_frac = 30u`.
+    - `12 = D64_TACT_LIGHT_OFF` (D2 `12`): sets dim bit in `gs->seg_light_dim[]` for EVERY linked segment `targets[k]`.
+    - `13 = D64_TACT_LIGHT_ON` (D2 `13`): clears dim bit in `gs->seg_light_dim[]` for EVERY linked segment `targets[k]`.
+  - `uint8_t flags` (`D64_TFLAG_*`):
+    - `D64_TFLAG_NO_MESSAGE = 1u << 0` (D2 `p[1] & 1`: suppress HUD toast)
+    - `D64_TFLAG_ONE_SHOT   = 1u << 1` (D2 `p[1] & 2` or D1 `flags & 0x0002`: disable permanently after 1 firing)
+    - `D64_TFLAG_SHOOTABLE  = 1u << 2` (set for EVERY `WALL_OVERLAY` trigger AND for any `WALL_CLOSED` trigger whose `tmap2` has a destructible switch bitmap!)
+  - `uint8_t nlinks` (`0..10`): number of valid entries in `targets[10]`.
+  - `uint16_t src_door_idx`: `0xFFFF` if on a solid wall, else index in `doors[]`.
+  - `uint16_t src_panel_idx`: `0xFFFF` if none, else index in `panels[]` (for solid-wall `WALL_OVERLAY` switches so shooting swaps their texture to the destroyed/toggled bitmap!).
+  - `uint16_t dest_mat`: `0xFFFF` if none, else destroyed switch `DTEX` material for a shootable `WALL_CLOSED` portal switch (e.g. `d2leva-4` `0:2`).
+  - `int16_t src_center[3]`: integer center of the source face.
+  - `uint16_t targets[10]`: cooked target index per link — `door_idx` for door/wall/illusion actions, `matcen_idx` (`0..nmatcens-1`) for `D64_TACT_MATCEN`, or `seg` (`0..nsegs-1`) for `D64_TACT_LIGHT_OFF`/`LIGHT_ON` (`0xFFFF` if unresolved).
+- **Cooker (`tools/cook/d64_formats.c` & `cook_pack.c`)**:
+  - Preserve D2 trigger byte `p[1]` (`NO_MESSAGE` bit 0, `ONE_SHOT` bit 1) alongside `t->type` (`0..13`) in `d64_rdl_trigger_t` (for D1 gver <= 30, map D1 flag bits cleanly to `D64_TACT_*` and preserve `ONE_SHOT` bit `0x0002`).
+  - **Bake quads for `WALL_OPEN` doors targeted by `CLOSE_WALL`/`ILLUSORY_WALL`**: when a `WALL_OPEN` door is targeted by any `CLOSE_WALL` or `ILLUSORY_WALL` trigger (and has textures), DO bake its 4-corner portal quad `dr->part_idx` so it renders cleanly when closed!
+  - **Do NOT lock initially `WALL_OPEN` forcefields**: record `dr->d2_flags |= D64_DOOR_FLAG_FORCEFIELD` if its texture has `tmap_flags & 0x04`, but only set `D64_DOOR_FLAG_LOCKED` if `gw->type != D64_WALL_OPEN`. At runtime, forcefields only shock/bounce/render-shimmer while `dr->wall_type == D64_WALL_CLOSED && dr->state == 0u`!
+  - **Expanded `D64_MAX_PANELS = 192u`**: recognize both `Effects[].dest_bm_num >= 0` AND D2 `tmap_destroyed[t2] >= 0` (`collide` rule for lights/switches without `eclip`), prioritizing `WALL_OVERLAY` switch sides first so zero switches are ever dropped. Store `uint8_t panel_broken[24]` (192 bits) + `uint8_t trig_disabled[D64_MAX_TRIGGERS]` (64 bytes) in `d64_game_state_t`.
+
+### 12.2 Authentic Activation Rules (`game/game.c`)
+1. **Fly-Through Triggers (`!(tr->flags & D64_TFLAG_SHOOTABLE)`)**:
+   - Triggered **ONLY** when an alive player (or D2 Guide-Bot) crosses from segment `seg_prev` into `seg_next` (`seg_prev != seg_next`) during `step_ship_motion()`!
+   - Record every crossed `(from_seg, from_side)` portal hop during `step_ship_motion()` (if a single tick skips across 2 adjacent portals, walk the 1–2 hop portal path so no trigger is ever missed!).
+   - For each crossed `(from_seg, from_side)`, fire every non-disabled, non-shootable `lvl->triggers[ti]` matching `src_seg == from_seg && src_side == from_side`!
+   - **Never** fire fly-through triggers by proximity radius (`d2 < 22*22`) or from the wrong side of a one-way portal!
+   - **Repeatable vs One-Shot**: ONLY set `gs->trig_disabled[ti] = 1u` if `(tr->flags & D64_TFLAG_ONE_SHOT)`! Repeatable fly-through triggers (like `OPEN_WALL` / `CLOSE_WALL` pairs or auto-closing door triggers) fire every time the player crosses that portal face!
+   - For `D64_TACT_MATCEN`: do not re-trigger a matcen that is already `active` or within its `150`-tick (`5 s`) post-wave cooldown (`mc->cooldown`).
+2. **Shootable Switches (`tr->flags & D64_TFLAG_SHOOTABLE`)**:
+   - Triggered **ONLY** when a **player weapon** (including Lasers, Super Lasers, Vulcan, Gauss, Spreadfire, Helix, Plasma, Phoenix, Fusion, **Flares**, **Omega Cannon**, and all Missiles!) hits the switch face `(hit_seg, hit_side)` — NEVER by flying near it!
+   - **Solid-wall hit order (`s->coll[]`)**: BEFORE sticking a Flare, bouncing a Phoenix bolt, or detonating on `ct`, extract `hit_side = (uint8_t)(ct->side_flags & 7u)` and run `check_shot_hit_side(lvl, sh->seg, hit_side, prev_pos, sh->owner)`!
+     - If an enabled shootable trigger matches `(sh->seg, hit_side)`: break its `src_panel_idx` (if `!= 0xFFFF`, swapping the switch texture to its destroyed/toggled bitmap with `D64_SFX_MONITOR` + FX + `+100` score and disabling the trigger once blown out!), and call `fire_level_trigger(lvl, ti, sh->owner, prev_pos, 1)`.
+     - Also break any unbroken non-trigger `lvl->panels[]` matching `(sh->seg, hit_side)`.
+   - **Blocking-portal hit check (`s->portal[]`)**: Check blocking portals (`d64_door_blocks(gs, pt->door_idx)` and `plane_dist_q14(pt->plane_n, pt->plane_d, sh->pos) < 0`) for **BOTH** player shots AND robot shots inside the projectile substep loop!
+     - On a player shot hitting a blocking portal: first run `check_shot_hit_side(lvl, sh->seg, pt->side, prev_pos, sh->owner)` (handles `WALL_CLOSED` shootable switches like `d2leva-4` `0:2` and swaps `dr->material_id = tr->dest_mat`!). Then handle forcefield bounce, blastable wall damage, or `try_open_door()`!
+   - **Preserve `dr->wall_type`, `trig_disabled[]`, and `panel_broken[]` in Save/Load (`d64_game_save_pack` / `unpack`)**: pack `dr->wall_type` into the top 4 bits of door bytes `[2..3]` (`hp` in low 12 bits), pack `trig_disabled[0..63]` (64 bits = 8 bytes) in save header bytes `[48..55]`, and `panel_broken[0..11]` across `[20..23]` + `[56..63]`, preserving the exact 64-byte save header size!

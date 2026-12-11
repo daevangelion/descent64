@@ -335,7 +335,9 @@ typedef struct {
 
 /* Trigger flags */
 #define D64_RDL_TFLAG_CONTROL_DOORS 0x0001u
+#define D64_RDL_TFLAG_ONE_SHOT      0x0002u
 #define D64_RDL_TFLAG_EXIT          0x0008u
+#define D64_RDL_TFLAG_ILLUSION_ON   0x0020u
 #define D64_RDL_TFLAG_MATCEN        0x0040u
 #define D64_RDL_TFLAG_ILLUSION_OFF  0x0080u
 #define D64_RDL_TFLAG_SECRET_EXIT   0x0100u
@@ -373,7 +375,9 @@ typedef struct {
 } d64_rdl_wall_t;
 
 typedef struct {
-    uint8_t  type;
+    uint8_t  type;        /* D2 raw trigger action 0..13 (gver >= 31); D1 type byte (gver <= 30) */
+    uint8_t  behav_flags; /* D2 p[1]: NO_MESSAGE=1, ONE_SHOT=2, DISABLED=4; D1: ONE_SHOT from 0x0002 */
+    uint8_t  is_d2;       /* 1 if parsed from gver >= 31 (52 B), 0 if gver <= 30 (54 B) */
     uint16_t flags;
     uint16_t num_links;
     int16_t  seg[D64_RDL_MAX_LINKS];

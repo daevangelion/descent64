@@ -55,9 +55,33 @@ int d64_door_blocks_vis(const d64_game_state_t *st, uint8_t door_idx)
     if (!st || door_idx == 0xffu || door_idx >= st->ndoors)
         return 0;
     d = &st->doors[door_idx];
+    if (d->wall_type == D64_WALL_OPEN || d->wall_type == D64_WALL_ILLUSION ||
+        d->wall_type == D64_WALL_OVERLAY)
+        return 0;
     if (d->see_through != 0u)
         return 0;
     return (d->state == 0u && d->open_frac == 0u) ? 1 : 0;
+}
+
+static inline int is_active_forcefield(const d64_door_t *d)
+{
+    return ((d->d2_flags & D64_DOOR_FLAG_FORCEFIELD) != 0u &&
+            d->wall_type == D64_WALL_CLOSED && d->state == 0u);
+}
+
+static void update_door_see_through(const d64_level_view_t *lvl, d64_door_t *d)
+{
+    int has_cutout = (lvl && lvl->tex_hdr && lvl->tex_entries &&
+                      d->material_id < lvl->tex_hdr->count &&
+                      (lvl->tex_entries[d->material_id].flags & D64_GPU_CUTOUT) != 0u);
+    if (d->wall_type == D64_WALL_ILLUSION) {
+        d->see_through = 1u;
+    } else if (d->wall_type == D64_WALL_OPEN || d->wall_type == D64_WALL_OVERLAY) {
+        d->see_through = 0u;
+    } else {
+        d->see_through = ((d->d2_flags & (D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED)) != 0u ||
+                          has_cutout) ? 1u : 0u;
+    }
 }
 
 void d64_game_notify(const char *msg)
@@ -133,7 +157,14 @@ static int32_t seg_min_plane_dist(const d64_level_view_t *lvl, uint16_t seg, d64
     return any ? min_d : INT32_MIN;
 }
 
-static uint16_t track_segment(const d64_level_view_t *lvl, uint16_t seg, d64_vec3 pos)
+typedef struct {
+    uint16_t seg[8];
+    uint8_t  side[8];
+    uint8_t  count;
+} d64_cross_log_t;
+
+static uint16_t track_segment_log(const d64_level_view_t *lvl, uint16_t seg, d64_vec3 pos,
+                                  d64_cross_log_t *log)
 {
     int hop;
     if (!lvl || !lvl->loaded || seg >= lvl->hdr->nsegs)
@@ -144,6 +175,7 @@ static uint16_t track_segment(const d64_level_view_t *lvl, uint16_t seg, d64_vec
         int32_t cur_score = seg_min_plane_dist(lvl, seg, pos);
         int32_t best_score = cur_score;
         uint16_t best_seg = seg;
+        uint8_t best_side = 0u;
         uint16_t i;
 
         for (i = 0u; i < s->portal_count; ++i) {
@@ -158,13 +190,24 @@ static uint16_t track_segment(const d64_level_view_t *lvl, uint16_t seg, d64_vec
             if (nb_score > best_score) {
                 best_score = nb_score;
                 best_seg = pt->neighbor_seg;
+                best_side = pt->side;
             }
         }
         if (best_seg == seg)
             break;
+        if (log && log->count < 8u) {
+            log->seg[log->count]  = seg;
+            log->side[log->count] = best_side;
+            log->count++;
+        }
         seg = best_seg;
     }
     return seg;
+}
+
+static uint16_t track_segment(const d64_level_view_t *lvl, uint16_t seg, d64_vec3 pos)
+{
+    return track_segment_log(lvl, seg, pos, NULL);
 }
 
 static int64_t seg_dist_sq_q8(const int32_t p[3], const int32_t a[3], const int32_t b[3])
@@ -583,9 +626,7 @@ static int collide_sphere_segment(const d64_level_view_t *lvl, uint16_t cur_seg,
             int c, is_ff = 0;
             if (!d64_door_blocks(gs, pt->door_idx))
                 continue;
-            if (pt->door_idx < gs->ndoors &&
-                (gs->doors[pt->door_idx].d2_flags & D64_DOOR_FLAG_FORCEFIELD) &&
-                gs->doors[pt->door_idx].state == 0u)
+            if (pt->door_idx < gs->ndoors && is_active_forcefield(&gs->doors[pt->door_idx]))
                 is_ff = 1;
             dist_q14 = plane_dist_q14(pt->plane_n, pt->plane_d, *pos);
             if (dist_q14 >= radius_q14 || dist_q14 <= -radius_q14 * 4)
@@ -1489,13 +1530,7 @@ void d64_game_start_match(const d64_level_view_t *lvl, const d64_match_t *match)
         d->d2_flags   = e->d2_flags;
         if (d->anim_count == 1u && d->anim_mats[0] == 0u)
             d->anim_mats[0] = e->material_id;
-        d->see_through = (d->wall_type == D64_WALL_OPEN || d->wall_type == D64_WALL_ILLUSION ||
-                          d->wall_type == D64_WALL_OVERLAY ||
-                          (d->d2_flags & (D64_DOOR_FLAG_FORCEFIELD | D64_DOOR_FLAG_CLOAKED)) != 0u ||
-                          (lvl->tex_hdr && lvl->tex_entries &&
-                           d->material_id < lvl->tex_hdr->count &&
-                           (lvl->tex_entries[d->material_id].flags & D64_GPU_CUTOUT) != 0u))
-                             ? 1u : 0u;
+        update_door_see_through(lvl, d);
     }
 
     /* Populate robot materialization centers (Matcens) from cooked DLVL matcens[] (or seg flags). */
@@ -1508,6 +1543,7 @@ void d64_game_start_match(const d64_level_view_t *lvl, const d64_match_t *match)
             mc->robot_flags_hi = lvl->matcens[i].robot_flags_hi;
             mc->seg            = lvl->matcens[i].segnum;
             mc->timer          = 0u;
+            mc->cooldown       = 0u;
             mc->active         = 0u;
             mc->remaining      = 0u;
             mc->robot_type     = k_mc_types[(gs->level_index + i) % 6u];
@@ -1520,10 +1556,11 @@ void d64_game_start_match(const d64_level_view_t *lvl, const d64_match_t *match)
                 mc->robot_flags    = 1u << rt;
                 mc->robot_flags_hi = 0u;
                 mc->seg            = i;
-                mc->timer       = 0u;
-                mc->active      = 0u;
-                mc->remaining   = 0u;
-                mc->robot_type  = rt;
+                mc->timer          = 0u;
+                mc->cooldown       = 0u;
+                mc->active         = 0u;
+                mc->remaining      = 0u;
+                mc->robot_type     = rt;
             }
         }
     }
@@ -1560,7 +1597,8 @@ static d64_fix damp_rot_axis(d64_fix v)
 static void step_ship_motion(const d64_level_view_t *lvl, d64_ship_t *sh,
                              int32_t pitch_in, int32_t yaw_in, int32_t roll_in,
                              int32_t thrust_in, int32_t strafe_x_in, int32_t strafe_y_in,
-                             uint32_t tick, uint32_t *wall_hits_out, int *hit_lava_out)
+                             uint32_t tick, uint32_t *wall_hits_out, int *hit_lava_out,
+                             d64_cross_log_t *cross_out)
 {
     int sub;
     int ab = sh->ab_active ? 1 : 0;
@@ -1634,10 +1672,10 @@ static void step_ship_motion(const d64_level_view_t *lvl, d64_ship_t *sh,
             sh->pos.x += rem.x;
             sh->pos.y += rem.y;
             sh->pos.z += rem.z;
-            sh->seg = track_segment(lvl, sh->seg, sh->pos);
+            sh->seg = track_segment_log(lvl, sh->seg, sh->pos, cross_out);
             hit = collide_sphere_segment(lvl, sh->seg, prev, &sh->pos, &sh->vel,
                                          SHIP_RADIUS_FIX, 9, wall_hits_out, hit_lava_out);
-            sh->seg = track_segment(lvl, sh->seg, sh->pos);
+            sh->seg = track_segment_log(lvl, sh->seg, sh->pos, cross_out);
             if (!hit)
                 break;
             rem.x = rem.y = rem.z = 0;
@@ -1651,7 +1689,7 @@ void d64_game_predict_player(const d64_level_view_t *lvl, d64_ship_t *ship, cons
     if (!ship || !ship->alive || !in)
         return;
     step_ship_motion(lvl, ship, in->pitch, in->yaw, in->roll,
-                     in->thrust, in->strafe_x, in->strafe_y, tick, NULL, NULL);
+                     in->thrust, in->strafe_x, in->strafe_y, tick, NULL, NULL, NULL);
 }
 
 static d64_vec3 seg_center_fix(const d64_level_view_t *lvl, uint16_t seg)
@@ -1907,125 +1945,6 @@ static void trigger_reactor_destruction(d64_vec3 pos, uint16_t seg, uint32_t own
     d64_game_notify("REACTOR DESTROYED! GET TO THE EXIT!");
 }
 
-static void fire_door_trigger(const d64_level_view_t *lvl, d64_door_t *src, uint32_t owner, d64_vec3 pos)
-{
-    uint16_t k;
-    if (src->trig_kind == D64_TRIG_EXIT) {
-        if (gs->reactor_destroyed || (!gs->has_reactor && !gs->has_boss))
-            start_exit_sequence(lvl, src, owner);
-        return;
-    }
-    if (src->trig_kind == D64_TRIG_SECRET_EXIT) {
-        int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
-        if (is_d2 || gs->reactor_destroyed || (!gs->has_reactor && !gs->has_boss)) {
-            gs->secret_exit_taken = 1u;
-            gs->level_complete = 1u;
-            emit_sfx(D64_SFX_POWERUP, owner, pos);
-            d64_game_notify("SECRET LEVEL FOUND!");
-        }
-        return;
-    }
-    if (src->trig_kind == D64_TRIG_MATCEN && !src->trig_fired) {
-        int best = -1;
-        int32_t best_d2 = INT32_MAX;
-        int32_t px = D64_F2I(pos.x), py = D64_F2I(pos.y), pz = D64_F2I(pos.z);
-        src->trig_fired = 1u;
-        if (lvl && lvl->loaded) {
-            for (k = 0u; k < gs->nmatcens; ++k) {
-                uint16_t mseg = gs->matcens[k].seg;
-                int32_t dx, dy, dz, d2;
-                if (mseg >= lvl->hdr->nsegs)
-                    continue;
-                dx = lvl->segs[mseg].sphere_center[0] - px;
-                dy = lvl->segs[mseg].sphere_center[1] - py;
-                dz = lvl->segs[mseg].sphere_center[2] - pz;
-                d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < best_d2) {
-                    best_d2 = d2;
-                    best = (int)k;
-                }
-            }
-        }
-        if (best >= 0) {
-            static const uint8_t k_mc_wave[5] = { 2u, 3u, 3u, 4u, 5u };
-            uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
-            d64_matcen_t *mc = &gs->matcens[best];
-            mc->active    = 1u;
-            mc->remaining = k_mc_wave[diff];
-            mc->timer     = 1u;
-            emit_sfx(D64_SFX_MATCEN, SHOT_OWNER_ROBOT, pos);
-            d64_game_notify("MATCEN ACTIVATED!");
-        }
-        return;
-    }
-    if ((src->trig_kind == D64_TRIG_OPEN_DOORS || src->trig_kind == D64_TRIG_UNLOCK_OPEN) &&
-        !src->trig_fired && src->trig_mask) {
-        int opened = 0, ff_disabled = 0;
-        src->trig_fired = 1u;
-        for (k = 0u; k < gs->ndoors; ++k) {
-            if (gs->doors[k].unlock_mask & src->trig_mask) {
-                gs->doors[k].key_flags &= (uint8_t)~(D64_DOOR_FLAG_LOCKED | D64_DOOR_FLAG_AUTO);
-                if (gs->doors[k].d2_flags & D64_DOOR_FLAG_FORCEFIELD) {
-                    gs->doors[k].d2_flags &= (uint8_t)~D64_DOOR_FLAG_FORCEFIELD;
-                    gs->doors[k].state = 2u;
-                    gs->doors[k].open_frac = 30u;
-                    gs->doors[k].close_timer = 0u;
-                    gs->doors_opened++;
-                    ff_disabled = 1;
-                    opened = 1;
-                } else if (gs->doors[k].wall_type == D64_WALL_CLOSED ||
-                           gs->doors[k].wall_type == D64_WALL_CLOAKED) {
-                    gs->doors[k].d2_flags &= (uint8_t)~D64_DOOR_FLAG_CLOAKED;
-                    gs->doors[k].state = 2u;
-                    gs->doors[k].open_frac = 30u;
-                    gs->doors[k].close_timer = 0u;
-                    gs->doors_opened++;
-                    opened = 1;
-                } else if (gs->doors[k].state == 0u || gs->doors[k].state == 3u) {
-                    if (gs->doors[k].state == 0u) {
-                        gs->doors[k].open_frac = 0u;
-                        gs->doors_opened++;
-                    }
-                    gs->doors[k].state = 1u;
-                    gs->doors[k].close_timer = 0u;
-                    opened = 1;
-                }
-            }
-        }
-        if (opened) {
-            emit_sfx(D64_SFX_DOOR, owner, pos);
-            d64_game_notify(ff_disabled ? "FORCEFIELD DISABLED!" : "DOOR UNLOCKED!");
-        }
-        return;
-    }
-    if (src->trig_kind == D64_TRIG_CLOSE_DOOR && !src->trig_fired && src->trig_mask) {
-        int closed = 0;
-        src->trig_fired = 1u;
-        for (k = 0u; k < gs->ndoors; ++k) {
-            if (gs->doors[k].unlock_mask & src->trig_mask) {
-                gs->doors[k].state = 0u;
-                gs->doors[k].open_frac = 0u;
-                gs->doors[k].close_timer = 0u;
-                gs->doors[k].key_flags |= D64_DOOR_FLAG_LOCKED;
-                closed = 1;
-            }
-        }
-        if (closed) {
-            emit_sfx(D64_SFX_DOOR_CLOSE, owner, pos);
-            d64_game_notify("DOOR LOCKED!");
-        }
-        return;
-    }
-    if (src->trig_kind == D64_TRIG_LIGHT_TOGGLE && !src->trig_fired) {
-        uint16_t tseg = src->trig_mask < D64_MAX_SEGS ? src->trig_mask : src->seg0;
-        src->trig_fired = 1u;
-        if (tseg < D64_MAX_SEGS)
-            gs->seg_light_dim[tseg >> 3] ^= (uint8_t)(1u << (tseg & 7u));
-        emit_sfx(D64_SFX_HIT, owner, pos);
-        d64_game_notify("LIGHTS TOGGLED!");
-    }
-}
-
 static int door_obstructed(const d64_door_t *dr, int32_t radius_i)
 {
     int32_t r2 = radius_i * radius_i;
@@ -2050,6 +1969,416 @@ static int door_obstructed(const d64_door_t *dr, int32_t radius_i)
             return 1;
     }
     return 0;
+}
+
+static int fire_level_trigger(const d64_level_view_t *lvl, uint16_t trig_idx,
+                              uint32_t owner, d64_vec3 pos, int from_shot)
+{
+    const d64_trig_spawn_t *tr;
+    uint16_t k;
+    int no_msg, is_one_shot, fired = 0;
+    (void)from_shot;
+
+    if (!lvl || !lvl->loaded || !lvl->triggers ||
+        trig_idx >= lvl->hdr->ntriggers || trig_idx >= D64_MAX_TRIGGERS)
+        return 0;
+    if (gs->trig_disabled[trig_idx])
+        return 0;
+
+    tr = &lvl->triggers[trig_idx];
+    no_msg = (tr->flags & D64_TFLAG_NO_MESSAGE) != 0u;
+    is_one_shot = (tr->flags & D64_TFLAG_ONE_SHOT) != 0u;
+
+    switch (tr->action) {
+    case D64_TACT_OPEN_DOOR: {
+        int opened = 0;
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            d64_door_t *d;
+            if (di >= gs->ndoors)
+                continue;
+            d = &gs->doors[di];
+            d->key_flags &= (uint8_t)~(D64_DOOR_FLAG_LOCKED | D64_DOOR_FLAG_AUTO);
+            if (d->wall_type == D64_WALL_BLASTABLE) {
+                if (d->state != 2u) {
+                    d64_vec3 dpos = { D64_I2F(d->center[0]), D64_I2F(d->center[1]), D64_I2F(d->center[2]) };
+                    d->hp = 0;
+                    d->state = 2u;
+                    d->open_frac = 30u;
+                    d->close_timer = 0u;
+                    gs->doors_opened++;
+                    spawn_fx(dpos, d->seg0, 12u, 12u);
+                    emit_sfx(D64_SFX_EXPLODE, owner, dpos);
+                    opened = 1;
+                }
+            } else if (d->wall_type == D64_WALL_CLOSED || d->wall_type == D64_WALL_CLOAKED) {
+                d->wall_type = D64_WALL_OPEN;
+                d->state = 2u;
+                d->open_frac = 30u;
+                d->close_timer = 0u;
+                update_door_see_through(lvl, d);
+                gs->doors_opened++;
+                opened = 1;
+            } else if (d->state == 0u || d->state == 3u) {
+                if (d->state == 0u) {
+                    d->open_frac = 0u;
+                    gs->doors_opened++;
+                }
+                d->state = 1u;
+                d->close_timer = 0u;
+                opened = 1;
+            }
+        }
+        if (opened) {
+            emit_sfx(D64_SFX_DOOR, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("DOOR OPENED!");
+            fired = 1;
+        }
+        break;
+    }
+    case D64_TACT_CLOSE_DOOR: {
+        int closed = 0;
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            d64_door_t *d;
+            if (di >= gs->ndoors)
+                continue;
+            d = &gs->doors[di];
+            if (d->wall_type == D64_WALL_DOOR && (d->state == 1u || d->state == 2u) &&
+                !door_obstructed(d, 16)) {
+                d->state = 3u;
+                d->close_timer = 0u;
+                closed = 1;
+            }
+        }
+        if (closed) {
+            emit_sfx(D64_SFX_DOOR_CLOSE, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("DOOR CLOSED!");
+            fired = 1;
+        }
+        break;
+    }
+    case D64_TACT_MATCEN: {
+        static const uint8_t k_mc_wave[5] = { 2u, 3u, 3u, 4u, 5u };
+        uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t mi = tr->targets[k];
+            if (mi < gs->nmatcens) {
+                d64_matcen_t *mc = &gs->matcens[mi];
+                if (!mc->active && mc->cooldown == 0u) {
+                    mc->active    = 1u;
+                    mc->remaining = k_mc_wave[diff];
+                    mc->timer     = 1u;
+                    fired = 1;
+                }
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_MATCEN, SHOT_OWNER_ROBOT, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("MATCEN ACTIVATED!");
+        }
+        break;
+    }
+    case D64_TACT_EXIT: {
+        if (gs->reactor_destroyed || (!gs->has_reactor && !gs->has_boss)) {
+            if (tr->src_door_idx < gs->ndoors) {
+                start_exit_sequence(lvl, &gs->doors[tr->src_door_idx], owner);
+            } else {
+                d64_door_t tmp;
+                memset(&tmp, 0, sizeof(tmp));
+                tmp.seg0 = tr->src_seg;
+                tmp.seg1 = 0xffffu;
+                tmp.center[0] = tr->src_center[0];
+                tmp.center[1] = tr->src_center[1];
+                tmp.center[2] = tr->src_center[2];
+                start_exit_sequence(lvl, &tmp, owner);
+            }
+            fired = 1;
+        }
+        break;
+    }
+    case D64_TACT_SECRET_EXIT: {
+        int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
+        if (is_d2 || gs->reactor_destroyed || (!gs->has_reactor && !gs->has_boss)) {
+            gs->secret_exit_taken = 1u;
+            gs->level_complete = 1u;
+            emit_sfx(D64_SFX_POWERUP, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("SECRET LEVEL FOUND!");
+            fired = 1;
+        }
+        break;
+    }
+    case D64_TACT_ILLUSION_OFF: {
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            if (di < gs->ndoors) {
+                d64_door_t *d = &gs->doors[di];
+                d->wall_type   = D64_WALL_OPEN;
+                d->see_through = 0u;
+                d->state       = 2u;
+                d->open_frac   = 30u;
+                d->close_timer = 0u;
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_DOOR, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("ILLUSION OFF!");
+        }
+        break;
+    }
+    case D64_TACT_ILLUSION_ON: {
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            if (di < gs->ndoors) {
+                d64_door_t *d = &gs->doors[di];
+                d->wall_type   = D64_WALL_ILLUSION;
+                d->see_through = 1u;
+                d->state       = 2u;
+                d->open_frac   = 30u;
+                d->close_timer = 0u;
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_DOOR, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("ILLUSION ON!");
+        }
+        break;
+    }
+    case D64_TACT_UNLOCK_DOOR: {
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            if (di < gs->ndoors) {
+                gs->doors[di].key_flags &= (uint8_t)~(D64_DOOR_FLAG_LOCKED |
+                                                      D64_KEY_BLUE | D64_KEY_GOLD | D64_KEY_RED);
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_DOOR, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("DOOR UNLOCKED!");
+        }
+        break;
+    }
+    case D64_TACT_LOCK_DOOR: {
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            if (di < gs->ndoors) {
+                gs->doors[di].key_flags |= D64_DOOR_FLAG_LOCKED;
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_DOOR_CLOSE, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("DOOR LOCKED!");
+        }
+        break;
+    }
+    case D64_TACT_OPEN_WALL: {
+        int ff_off = 0;
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            if (di < gs->ndoors) {
+                d64_door_t *d = &gs->doors[di];
+                if (d->d2_flags & D64_DOOR_FLAG_FORCEFIELD)
+                    ff_off = 1;
+                d->wall_type   = D64_WALL_OPEN;
+                d->state       = 2u;
+                d->open_frac   = 30u;
+                d->close_timer = 0u;
+                d->key_flags  &= (uint8_t)~(D64_DOOR_FLAG_LOCKED | D64_DOOR_FLAG_AUTO);
+                /* Preserve D64_DOOR_FLAG_FORCEFIELD so a later CLOSE_WALL can re-enable it. */
+                update_door_see_through(lvl, d);
+                gs->doors_opened++;
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_DOOR, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify(ff_off ? "FORCEFIELD DISABLED!" : "WALL OPENED!");
+        }
+        break;
+    }
+    case D64_TACT_CLOSE_WALL: {
+        int ff_on = 0;
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            if (di < gs->ndoors) {
+                d64_door_t *d = &gs->doors[di];
+                if (d->d2_flags & D64_DOOR_FLAG_FORCEFIELD)
+                    ff_on = 1;
+                d->wall_type   = D64_WALL_CLOSED;
+                d->state       = 0u;
+                d->open_frac   = 0u;
+                d->close_timer = 0u;
+                d->key_flags  |= D64_DOOR_FLAG_LOCKED;
+                update_door_see_through(lvl, d);
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_DOOR_CLOSE, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify(ff_on ? "FORCEFIELD ACTIVATED!" : "WALL CLOSED!");
+        }
+        break;
+    }
+    case D64_TACT_ILLUSORY_WALL: {
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t di = tr->targets[k];
+            if (di < gs->ndoors) {
+                d64_door_t *d = &gs->doors[di];
+                d->wall_type   = D64_WALL_ILLUSION;
+                d->see_through = 1u;
+                d->state       = 2u;
+                d->open_frac   = 30u;
+                d->close_timer = 0u;
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_DOOR, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("WALL ILLUSORY!");
+        }
+        break;
+    }
+    case D64_TACT_LIGHT_OFF: {
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t tseg = tr->targets[k];
+            if (tseg < D64_MAX_SEGS) {
+                gs->seg_light_dim[tseg >> 3] |= (uint8_t)(1u << (tseg & 7u));
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_HIT, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("LIGHTS OFF!");
+        }
+        break;
+    }
+    case D64_TACT_LIGHT_ON: {
+        for (k = 0u; k < tr->nlinks && k < D64_MAX_TRIG_LINKS; ++k) {
+            uint16_t tseg = tr->targets[k];
+            if (tseg < D64_MAX_SEGS) {
+                gs->seg_light_dim[tseg >> 3] &= (uint8_t)~(1u << (tseg & 7u));
+                fired = 1;
+            }
+        }
+        if (fired) {
+            emit_sfx(D64_SFX_HIT, owner, pos);
+            if (!no_msg && !gs->demo_mode)
+                d64_game_notify("LIGHTS ON!");
+        }
+        break;
+    }
+    default:
+        break;
+    }
+
+    if (is_one_shot &&
+        (fired || (tr->action != D64_TACT_EXIT && tr->action != D64_TACT_SECRET_EXIT))) {
+        gs->trig_disabled[trig_idx] = 1u;
+    }
+    return fired;
+}
+
+static void fire_flythrough_triggers(const d64_level_view_t *lvl, uint16_t from_seg,
+                                     uint8_t from_side, uint32_t owner, d64_vec3 pos,
+                                     int allow_exit)
+{
+    uint16_t ti, nt;
+    if (!lvl || !lvl->loaded || !lvl->triggers || lvl->hdr->ntriggers == 0u)
+        return;
+    nt = lvl->hdr->ntriggers > D64_MAX_TRIGGERS ? D64_MAX_TRIGGERS : lvl->hdr->ntriggers;
+    for (ti = 0u; ti < nt; ++ti) {
+        const d64_trig_spawn_t *tr = &lvl->triggers[ti];
+        if (gs->trig_disabled[ti])
+            continue;
+        if (tr->flags & D64_TFLAG_SHOOTABLE)
+            continue;
+        if (tr->src_seg != from_seg || tr->src_side != from_side)
+            continue;
+        if (!allow_exit &&
+            (tr->action == D64_TACT_EXIT || tr->action == D64_TACT_SECRET_EXIT))
+            continue;
+        (void)fire_level_trigger(lvl, ti, owner, pos, 0);
+    }
+}
+
+static int check_shot_hit_side(const d64_level_view_t *lvl, uint16_t hit_seg, uint8_t hit_side,
+                               d64_vec3 hit_pos, uint8_t owner)
+{
+    int hit_something = 0;
+    uint16_t ti, nt, pi, np;
+    if (!lvl || !lvl->loaded)
+        return 0;
+
+    if (owner < gs->player_count && lvl->triggers && lvl->hdr->ntriggers > 0u) {
+        nt = lvl->hdr->ntriggers > D64_MAX_TRIGGERS ? D64_MAX_TRIGGERS : lvl->hdr->ntriggers;
+        for (ti = 0u; ti < nt; ++ti) {
+            const d64_trig_spawn_t *tr = &lvl->triggers[ti];
+            int blew_out = 0;
+            if (gs->trig_disabled[ti])
+                continue;
+            if (!(tr->flags & D64_TFLAG_SHOOTABLE))
+                continue;
+            if (tr->src_seg != hit_seg || tr->src_side != hit_side)
+                continue;
+
+            (void)fire_level_trigger(lvl, ti, owner, hit_pos, 1);
+
+            if (tr->src_panel_idx != 0xffffu && tr->src_panel_idx < D64_MAX_PANELS &&
+                !d64_panel_is_broken(gs, tr->src_panel_idx)) {
+                d64_panel_set_broken(gs, tr->src_panel_idx);
+                spawn_fx(hit_pos, hit_seg, 12u, 14u);
+                emit_sfx(D64_SFX_MONITOR, owner, hit_pos);
+                gs->players[owner].score += 100u;
+                blew_out = 1;
+            } else if (tr->dest_mat != 0xffffu && tr->src_door_idx < gs->ndoors) {
+                d64_door_t *dr = &gs->doors[tr->src_door_idx];
+                dr->material_id = tr->dest_mat;
+                dr->anim_mats[0] = tr->dest_mat;
+                dr->anim_count = 1u;
+                spawn_fx(hit_pos, hit_seg, 12u, 14u);
+                emit_sfx(D64_SFX_MONITOR, owner, hit_pos);
+                gs->players[owner].score += 100u;
+                blew_out = 1;
+            }
+            if (blew_out)
+                gs->trig_disabled[ti] = 1u;
+            hit_something = 1;
+        }
+    }
+
+    if (lvl->panels && lvl->hdr->npanels > 0u) {
+        np = lvl->hdr->npanels > D64_MAX_PANELS ? D64_MAX_PANELS : lvl->hdr->npanels;
+        for (pi = 0u; pi < np; ++pi) {
+            const d64_panel_t *pn = &lvl->panels[pi];
+            if (pn->seg != hit_seg || pn->side != hit_side)
+                continue;
+            if (d64_panel_is_broken(gs, pi))
+                continue;
+            d64_panel_set_broken(gs, pi);
+            spawn_fx(hit_pos, hit_seg, 12u, 14u);
+            emit_sfx(D64_SFX_MONITOR, owner, hit_pos);
+            if (owner < gs->player_count)
+                gs->players[owner].score += 100u;
+            hit_something = 1;
+        }
+    }
+    return hit_something;
 }
 
 static void tick_doors(void)
@@ -2158,6 +2487,8 @@ static d64_vec3 ship_local_point(const d64_ship_t *sh, d64_fix rx, d64_fix uy, d
 
 static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
                             uint8_t attacker, int16_t dmg, int is_matter);
+static void damage_player_impulse(unsigned victim, uint8_t attacker, int16_t dmg,
+                                  d64_vec3 hit_dir, int do_kick);
 
 static void cycle_primary_weapon(d64_ship_t *sh, int dir)
 {
@@ -2277,12 +2608,14 @@ static void fire_flare(d64_ship_t *sh, unsigned p)
     const d64_weapon_bank_t *wb = d64_res_weapons();
     const d64_wpn_def_t *wd = wpn_def(wb, 9u);
     uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
+    int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
     int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 1;
     int32_t spd_u = (wd && wd->speed[diff] > 0u) ? (int32_t)wd->speed[diff] : 120;
     d64_vec3 fwd_off;
-    if (sh->energy < 1)
+    if (!is_d2 && sh->energy < 1)
         return;
-    sh->energy--;
+    if (sh->energy >= 1)
+        sh->energy--;
     fwd_off = ship_local_point(sh, 0, 0, D64_I2F(3));
     (void)spawn_shot_ex((uint8_t)p, D64_SHOT_FLARE, 9u, fwd_off, sh->orient.f, sh->seg,
                         dmg, D64_I2F(spd_u), 150u, 0u, 0u);
@@ -2385,11 +2718,12 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
         sh->fire_cd = cd;
         wpn_sfx = D64_SFX_PLASMA;
     } else if (sh->weapon == D64_WP_OMEGA) {
-        /* Hitscan lightning snapping to nearest visible hostile within 25 deg cone & 100 u. */
+        /* Hitscan lightning snapping to nearest visible hostile (robot or PvP player) within
+         * 25 deg cone & 100 u, or ray-marching 100 u to hit switches, panels, blastable walls & doors. */
         const d64_wpn_def_t *wd = wpn_def(wb, 35u);
         int16_t dmg = (wd && wd->damage[diff] > 0u) ? (int16_t)wd->damage[diff] : 7;
         uint16_t cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 3u;
-        int best_r = -1;
+        int best_r = -1, best_pvp = -1;
         int64_t best_d2 = 100LL * 100LL;
         uint16_t ri;
         if (sh->omega_charge < 8u)
@@ -2418,6 +2752,37 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
             best_d2 = d2;
             best_r = (int)ri;
         }
+        if (gs->player_count > 1u &&
+            (gs->match.mode == D64_MODE_ANARCHY || gs->match.mode == D64_MODE_TEAM_ANARCHY ||
+             (gs->match.flags & D64_MATCH_FRIENDLY_FIRE))) {
+            unsigned op;
+            for (op = 0u; op < gs->player_count; ++op) {
+                const d64_ship_t *other = &gs->players[op];
+                int32_t dx, dy, dz;
+                int64_t d2;
+                d64_vec3 to;
+                if (op == p || !other->alive)
+                    continue;
+                if (gs->match.mode == D64_MODE_TEAM_ANARCHY && other->team == sh->team)
+                    continue;
+                dx = D64_F2I(other->pos.x - sh->pos.x);
+                dy = D64_F2I(other->pos.y - sh->pos.y);
+                dz = D64_F2I(other->pos.z - sh->pos.z);
+                d2 = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+                if (d2 > best_d2)
+                    continue;
+                to = d64_vec3_norm((d64_vec3){
+                    other->pos.x - sh->pos.x, other->pos.y - sh->pos.y, other->pos.z - sh->pos.z
+                });
+                if (d64_vec3_dot(sh->orient.f, to) < 59395)
+                    continue;
+                if (!d64_los_clear(lvl, gs, sh->seg, sh->pos, other->seg, other->pos))
+                    continue;
+                best_d2 = d2;
+                best_r = -1;
+                best_pvp = (int)op;
+            }
+        }
         gs->omega_bolt_p0  = fwd_off;
         gs->omega_bolt_seg = sh->seg;
         gs->omega_bolt_ttl = 4u;
@@ -2426,12 +2791,75 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
             gs->omega_bolt_p1 = bot->pos;
             damage_robot_ex(lvl, bot, (uint8_t)p, dmg, 0);
             spawn_fx_ex(bot->pos, bot->seg, 6u, 5u, D64_SPR_SPARK_3, D64_FX_TRANSLUCENT);
+        } else if (best_pvp >= 0) {
+            d64_ship_t *other = &gs->players[best_pvp];
+            int16_t pdmg = (dmg > 1) ? (int16_t)(dmg / 2) : 1; /* D2 multi_damage_scale = 0.50x */
+            gs->omega_bolt_p1 = other->pos;
+            damage_player_impulse((unsigned)best_pvp, (uint8_t)p, pdmg, sh->orient.f, 0);
+            spawn_fx_ex(other->pos, other->seg, 6u, 5u, D64_SPR_SPARK_3, D64_FX_TRANSLUCENT);
         } else {
+            d64_vec3 ray_pos = fwd_off;
+            uint16_t ray_seg = sh->seg;
+            int hit_env = 0, step;
             gs->omega_bolt_p1 = (d64_vec3){
                 fwd_off.x + d64_fix_mul(sh->orient.f.x, D64_I2F(40)),
                 fwd_off.y + d64_fix_mul(sh->orient.f.y, D64_I2F(40)),
                 fwd_off.z + d64_fix_mul(sh->orient.f.z, D64_I2F(40))
             };
+            for (step = 0; step < 25 && !hit_env && lvl && lvl->loaded && ray_seg < lvl->hdr->nsegs; ++step) {
+                d64_vec3 prev_ray = ray_pos;
+                const d64_seg_t *s;
+                uint16_t c;
+                ray_pos.x += d64_fix_mul(sh->orient.f.x, D64_I2F(4));
+                ray_pos.y += d64_fix_mul(sh->orient.f.y, D64_I2F(4));
+                ray_pos.z += d64_fix_mul(sh->orient.f.z, D64_I2F(4));
+                ray_seg = track_segment(lvl, ray_seg, ray_pos);
+                if (ray_seg >= lvl->hdr->nsegs)
+                    break;
+                s = &lvl->segs[ray_seg];
+                for (c = 0u; c < s->coll_count; ++c) {
+                    const d64_coll_tri_t *ct = &lvl->coll[s->coll_first + c];
+                    if (plane_dist_q14(ct->n, ct->d, ray_pos) < 0) {
+                        uint8_t hit_side = (uint8_t)(ct->side_flags & 7u);
+                        gs->omega_bolt_p1 = prev_ray;
+                        (void)check_shot_hit_side(lvl, ray_seg, hit_side, prev_ray, (uint8_t)p);
+                        spawn_fx_ex(prev_ray, ray_seg, 6u, 4u, D64_SPR_SPARK_3, D64_FX_TRANSLUCENT);
+                        hit_env = 1;
+                        break;
+                    }
+                }
+                if (hit_env)
+                    break;
+                for (c = 0u; c < s->portal_count; ++c) {
+                    const d64_portal_t *pt = &lvl->portals[s->portal_first + c];
+                    if (d64_door_blocks(gs, pt->door_idx) &&
+                        plane_dist_q14(pt->plane_n, pt->plane_d, ray_pos) < 0) {
+                        gs->omega_bolt_p1 = prev_ray;
+                        (void)check_shot_hit_side(lvl, ray_seg, pt->side, prev_ray, (uint8_t)p);
+                        if (pt->door_idx < gs->ndoors) {
+                            d64_door_t *dr = &gs->doors[pt->door_idx];
+                            if (dr->wall_type == D64_WALL_BLASTABLE) {
+                                dr->hp = (int16_t)(dr->hp - dmg);
+                                if (dr->hp <= 0) {
+                                    dr->state = 2u;
+                                    dr->open_frac = 30u;
+                                    gs->doors_opened++;
+                                    emit_sfx(D64_SFX_EXPLODE, p, prev_ray);
+                                    spawn_fx(prev_ray, ray_seg, 12u, 12u);
+                                    d64_game_notify("WALL DESTROYED!");
+                                } else {
+                                    emit_sfx(D64_SFX_HIT, p, prev_ray);
+                                }
+                            } else if (dr->wall_type == D64_WALL_DOOR) {
+                                (void)try_open_door(dr, sh, p);
+                            }
+                        }
+                        spawn_fx_ex(prev_ray, ray_seg, 6u, 4u, D64_SPR_SPARK_3, D64_FX_TRANSLUCENT);
+                        hit_env = 1;
+                        break;
+                    }
+                }
+            }
         }
         sh->fire_cd = cd;
         wpn_sfx = D64_SFX_FUSION;
@@ -2631,6 +3059,7 @@ static void fire_secondary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned
             uint16_t ttl = (wd && wd->lifetime_ticks > 0u) ? wd->lifetime_ticks : 360u;
             uint8_t spl = (wd && wd->splash_radius > 0u) ? wd->splash_radius : 40u;
             ms = spawn_shot_ex((uint8_t)p, D64_SHOT_GUIDED, 37u, muzzle, sh->orient.f, sh->seg, dmg, D64_I2F(spd), ttl, spl, 2u);
+            if (ms) ms->bounces_left = 1u; /* 1 glancing wall bounce */
             sh->sec_cd = (wd && wd->fire_wait_ticks > 0u) ? wd->fire_wait_ticks : 9u;
             sec_sfx = D64_SFX_MISSILE;
         } else if (sw == D64_SEC_SMART_MINE) {
@@ -3129,13 +3558,18 @@ static void tick_player(const d64_level_view_t *lvl, unsigned p, const d64_input
     {
         uint32_t prev_hits = gs->wall_hits;
         d64_fix pre_spd = d64_vec3_len(sh->vel);
+        d64_cross_log_t cross;
+        uint8_t ci;
+        cross.count = 0u;
         step_ship_motion(lvl, sh, pitch_in, yaw_in, roll_in,
                          thrust_in, strafe_x_in, strafe_y_in,
-                         gs->tick, &gs->wall_hits, &hit_lava);
+                         gs->tick, &gs->wall_hits, &hit_lava, &cross);
         if (gs->wall_hits > prev_hits && pre_spd > D64_I2F(12) && sh->bump_sfx_cd == 0u) {
             emit_sfx(D64_SFX_BUMP, p, sh->pos);
             sh->bump_sfx_cd = 10u;
         }
+        for (ci = 0u; ci < cross.count; ++ci)
+            fire_flythrough_triggers(lvl, cross.seg[ci], cross.side[ci], p, sh->pos, 1);
     }
     mark_seg_neighborhood(lvl, sh->seg);
 
@@ -3211,33 +3645,17 @@ static void tick_player(const d64_level_view_t *lvl, unsigned p, const d64_input
     if (do_flare && sh->flare_cd == 0u)
         fire_flare(sh, p);
 
-    /* Doors & pass-through triggers. */
+    /* Auto-open unlocked WALL_DOOR (and notify on locked doors / reactor exits) on approach. */
     for (d = 0u; d < gs->ndoors; ++d) {
         d64_door_t *dr = &gs->doors[d];
         int32_t dx = D64_F2I(sh->pos.x) - dr->center[0];
         int32_t dy = D64_F2I(sh->pos.y) - dr->center[1];
         int32_t dz = D64_F2I(sh->pos.z) - dr->center[2];
         int32_t d2 = dx * dx + dy * dy + dz * dz;
-        if ((dr->state == 0u || dr->state == 3u) && d2 < 26 * 26)
+        if ((dr->wall_type == D64_WALL_DOOR ||
+             (dr->wall_type == D64_WALL_CLOSED && (dr->key_flags & D64_DOOR_FLAG_REACTOR))) &&
+            (dr->state == 0u || dr->state == 3u) && d2 < 26 * 26)
             (void)try_open_door(dr, sh, p);
-        if (dr->trig_kind != D64_TRIG_NONE) {
-            if (dr->trig_kind == D64_TRIG_EXIT) {
-                if ((gs->reactor_destroyed || (!gs->has_reactor && !gs->has_boss)) &&
-                    !d64_door_blocks(gs, (uint8_t)d) &&
-                    (sh->seg == dr->seg1 || d2 < 10 * 10)) {
-                    fire_door_trigger(lvl, dr, p, sh->pos);
-                }
-            } else if (dr->trig_kind == D64_TRIG_SECRET_EXIT) {
-                int is_d2 = (d64_res_manifest()->flags & D64_GAME_FLAG_D2) != 0u;
-                if ((is_d2 || gs->reactor_destroyed || (!gs->has_reactor && !gs->has_boss)) &&
-                    !d64_door_blocks(gs, (uint8_t)d) &&
-                    (sh->seg == dr->seg1 || d2 < 18 * 18)) {
-                    fire_door_trigger(lvl, dr, p, sh->pos);
-                }
-            } else if (d2 < 22 * 22) {
-                fire_door_trigger(lvl, dr, p, sh->pos);
-            }
-        }
     }
 
     /* Powerups & hostages. */
@@ -3371,10 +3789,60 @@ static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
             int16_t bdmg = (int16_t)((int32_t)bot->badass * 2);
             apply_splash_ex(lvl, SHOT_OWNER_ROBOT, bot->type, dead_pos, dead_seg, brad, bdmg);
         }
+        /* D2 smart_blobs (high nibble of energy_blobs): release homing W29 blobs on death! */
+        {
+            uint8_t sb_cnt = (uint8_t)((bot->energy_blobs >> 4) & 0x0fu);
+            if (sb_cnt > 0u) {
+                const d64_weapon_bank_t *wb = d64_res_weapons();
+                const d64_wpn_def_t *cwd = wpn_def(wb, 29u);
+                uint8_t bdiff = gs->difficulty > 4u ? 4u : gs->difficulty;
+                int16_t bdmg = (cwd && cwd->damage[bdiff] > 0u) ? (int16_t)cwd->damage[bdiff] : 11;
+                int32_t bspd = (cwd && cwd->speed[bdiff] > 0u && cwd->speed[bdiff] <= 120u)
+                                   ? (int32_t)cwd->speed[bdiff] : 90;
+                uint32_t seed = gs->tick * 1664525u + (uint32_t)bot_idx * 40503u + 193u;
+                uint8_t sb;
+                if (sb_cnt > 6u) sb_cnt = 6u;
+                for (sb = 0u; sb < sb_cnt; ++sb) {
+                    d64_vec3 bdir = rand_unit_dir(&seed);
+                    d64_vec3 bpos = {
+                        dead_pos.x + (bdir.x << 1),
+                        dead_pos.y + (bdir.y << 1),
+                        dead_pos.z + (bdir.z << 1)
+                    };
+                    d64_shot_t *bs = spawn_shot_ex(SHOT_OWNER_ROBOT, D64_SHOT_SMART_PLASMA, 29u,
+                                                   bpos, bdir, dead_seg, bdmg, D64_I2F(bspd),
+                                                   90u, 0u, 1u);
+                    if (bs) bs->src_rob_type = bot->type;
+                }
+            }
+        }
         return;
     }
 
-    /* Boss decloak on hit, D2 energy/matter gating + energy_blobs, & burst-damage teleport. */
+    /* D2 energy_blobs (low nibble): ALL robots with energy_blobs > 0 release W29 blobs on energy hits! */
+    if (!is_matter && attacker < gs->player_count && (bot->energy_blobs & 0x0fu) > 0u) {
+        uint32_t seed = gs->tick * 1664525u + (uint32_t)bot->seg * 40503u + (uint32_t)dmg * 7919u + 71u;
+        if ((seed & 1u) == 0u || bot->is_boss) {
+            const d64_weapon_bank_t *wb = d64_res_weapons();
+            const d64_wpn_def_t *cwd = wpn_def(wb, 29u);
+            uint8_t bdiff = gs->difficulty > 4u ? 4u : gs->difficulty;
+            int16_t bdmg = (cwd && cwd->damage[bdiff] > 0u) ? (int16_t)cwd->damage[bdiff] : 11;
+            int32_t bspd = (cwd && cwd->speed[bdiff] > 0u && cwd->speed[bdiff] <= 120u)
+                               ? (int32_t)cwd->speed[bdiff] : 90;
+            uint8_t eb_max = (uint8_t)(bot->energy_blobs & 0x0fu);
+            uint8_t nrel = (eb_max >= 2u && ((seed >> 8) & 1u)) ? 2u : 1u;
+            uint8_t eb;
+            for (eb = 0u; eb < nrel; ++eb) {
+                d64_vec3 bdir = rand_unit_dir(&seed);
+                d64_shot_t *bs = spawn_shot_ex(SHOT_OWNER_ROBOT, D64_SHOT_SMART_PLASMA, 29u,
+                                               bot->pos, bdir, bot->seg, bdmg, D64_I2F(bspd),
+                                               90u, 0u, 1u);
+                if (bs) bs->src_rob_type = bot->type;
+            }
+        }
+    }
+
+    /* Boss decloak on hit, D2 energy/matter gating, & burst-damage teleport. */
     if (bot->is_boss) {
         bot->cloak_type = 0u;
         if (bot->boss_cloak_timer < 60u)
@@ -3388,15 +3856,6 @@ static void damage_robot_ex(const d64_level_view_t *lvl, d64_robot_t *bot,
                 boss_gate_helper(lvl, bot);
                 if (k_spew_more[bidx] && (gs->tick & 1u))
                     boss_gate_helper(lvl, bot);
-                if (!is_matter && bot->energy_blobs > 0u) {
-                    uint8_t eb;
-                    uint32_t seed = gs->tick * 1664525u + (uint32_t)bot->seg * 40503u + 71u;
-                    for (eb = 0u; eb < bot->energy_blobs && eb < 4u; ++eb) {
-                        d64_vec3 bdir = rand_unit_dir(&seed);
-                        (void)spawn_shot_ex(SHOT_OWNER_ROBOT, D64_SHOT_ROBOT, 6u, bot->pos,
-                                            bdir, bot->seg, 12, D64_I2F(95), 90u, 0u, 1u);
-                    }
-                }
                 bot->boss_gate_cd = 150u;
             }
         }
@@ -3437,15 +3896,29 @@ static int check_break_panels(const d64_level_view_t *lvl, uint16_t seg,
         const d64_panel_t *p;
         int32_t dx, dy, dz;
         int64_t d2;
-        if (gs->panel_broken_mask & (1u << pi))
+        if (d64_panel_is_broken(gs, pi))
             continue;
+        /* Never break/trigger shootable switches via explosion splash; require direct weapon hits. */
+        if (lvl->triggers && lvl->hdr->ntriggers > 0u) {
+            uint16_t ti, nt = lvl->hdr->ntriggers > D64_MAX_TRIGGERS ? D64_MAX_TRIGGERS : lvl->hdr->ntriggers;
+            int is_sw = 0;
+            for (ti = 0u; ti < nt; ++ti) {
+                if ((lvl->triggers[ti].flags & D64_TFLAG_SHOOTABLE) &&
+                    lvl->triggers[ti].src_panel_idx == pi) {
+                    is_sw = 1;
+                    break;
+                }
+            }
+            if (is_sw)
+                continue;
+        }
         p = &lvl->panels[pi];
         dx = D64_F2I(hit_pos.x) - (int32_t)p->center[0];
         dy = D64_F2I(hit_pos.y) - (int32_t)p->center[1];
         dz = D64_F2I(hit_pos.z) - (int32_t)p->center[2];
         d2 = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
         if ((p->seg == seg && d2 <= 16LL * 16LL) || d2 <= r2) {
-            gs->panel_broken_mask |= (1u << pi);
+            d64_panel_set_broken(gs, pi);
             spawn_fx(hit_pos, p->seg, 12u, 14u);
             emit_sfx(D64_SFX_MONITOR, attacker, hit_pos);
             if (attacker < gs->player_count)
@@ -3642,6 +4115,8 @@ static void tick_fx_and_matcens(const d64_level_view_t *lvl)
 
     for (i = 0u; i < gs->nmatcens; ++i) {
         d64_matcen_t *mc = &gs->matcens[i];
+        if (mc->cooldown > 0u)
+            mc->cooldown--;
         if (!mc->active || mc->remaining == 0u)
             continue;
         if (mc->timer > 0u) {
@@ -3671,7 +4146,8 @@ static void tick_fx_and_matcens(const d64_level_view_t *lvl)
         }
         mc->remaining--;
         if (mc->remaining == 0u) {
-            mc->active = 0u;
+            mc->active   = 0u;
+            mc->cooldown = 150u; /* 5.0 s post-wave cooldown */
         } else {
             static const uint16_t k_mc_cadence[5] = { 90u, 75u, 60u, 54u, 48u };
             uint8_t diff = gs->difficulty > 4u ? 4u : gs->difficulty;
@@ -3680,7 +4156,8 @@ static void tick_fx_and_matcens(const d64_level_view_t *lvl)
     }
 }
 
-static int step_robot_motion(const d64_level_view_t *lvl, d64_robot_t *r, d64_vec3 des_vel)
+static int step_robot_motion_ex(const d64_level_view_t *lvl, d64_robot_t *r,
+                                d64_vec3 des_vel, d64_cross_log_t *cross_out)
 {
     d64_fix r_rad = D64_I2F(r->radius >= 3u ? r->radius : 6u);
     d64_vec3 rem;
@@ -3703,15 +4180,20 @@ static int step_robot_motion(const d64_level_view_t *lvl, d64_robot_t *r, d64_ve
         r->pos.x += rem.x;
         r->pos.y += rem.y;
         r->pos.z += rem.z;
-        r->seg = track_segment(lvl, r->seg, r->pos);
+        r->seg = track_segment_log(lvl, r->seg, r->pos, cross_out);
         hit = collide_sphere_segment(lvl, r->seg, prev, &r->pos, &r->vel, r_rad, 8, NULL, NULL);
-        r->seg = track_segment(lvl, r->seg, r->pos);
+        r->seg = track_segment_log(lvl, r->seg, r->pos, cross_out);
         if (!hit)
             break;
         bumped = 1;
         rem.x = rem.y = rem.z = 0;
     }
     return bumped;
+}
+
+static int step_robot_motion(const d64_level_view_t *lvl, d64_robot_t *r, d64_vec3 des_vel)
+{
+    return step_robot_motion_ex(lvl, r, des_vel, NULL);
 }
 
 static void collide_ships_and_robots(const d64_level_view_t *lvl)
@@ -3853,10 +4335,15 @@ static uint8_t robot_shot_kind(uint8_t wp_id, uint8_t homing, uint8_t splash)
     if (wp_id == 13u || wp_id == 26u) return D64_SHOT_PLASMA;
     if (wp_id == 14u) return D64_SHOT_FUSION;
     if (wp_id == 15u || wp_id == 21u) return D64_SHOT_HOMING;
-    if (wp_id == 17u) return D64_SHOT_SMART;
+    if (wp_id == 17u || wp_id == 57u) return D64_SHOT_SMART;
     if (wp_id == 18u || wp_id == 28u) return D64_SHOT_MEGA;
     if (wp_id == 19u || wp_id == 29u || wp_id == 47u || wp_id == 49u) return D64_SHOT_SMART_PLASMA;
+    if (wp_id == 44u || wp_id == 45u) return D64_SHOT_PHOENIX;
+    if (wp_id == 50u) return D64_SHOT_FLASH;
+    if (wp_id == 51u) return D64_SHOT_PROX;
+    if (wp_id == 52u) return D64_SHOT_GAUSS;
     if (wp_id == 53u) return D64_SHOT_SMART_MINE;
+    if (wp_id == 55u) return D64_SHOT_MERCURY;
     if (wp_id == 58u) return D64_SHOT_EARTHSHAKER;
     if (wp_id == 54u || wp_id == 59u) return D64_SHOT_SHAKER_SUB;
     if (wp_id == 8u  || wp_id == 22u) return D64_SHOT_CONCUSSION;
@@ -3894,13 +4381,22 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
     uint8_t splash = wdef ? wdef->splash_radius : 0u;
     uint16_t ttl = (wdef && wdef->lifetime_ticks > 0u) ? wdef->lifetime_ticks : 65u;
     uint8_t kind = robot_shot_kind(wp_id, homing, splash);
+    int is_mine = (kind == D64_SHOT_PROX || kind == D64_SHOT_SMART_MINE);
     d64_vec3 muzzle = r->pos;
     d64_vec3 aim;
     d64_shot_t *rs;
 
-    if (spd_u < 40)  spd_u = 40;
-    if (spd_u > 320) spd_u = 320;
-    if (ttl > 150u)  ttl = 150u;
+    if (is_mine) {
+        /* Robot Prox/Smart Mines drop at gentle drift velocity, never clamped up to 40 u/s. */
+        if (spd_u > 18) spd_u = 10;
+        if (splash == 0u) splash = (kind == D64_SHOT_SMART_MINE) ? 24u : 40u;
+        ttl = 900u;
+        homing = 0u;
+    } else {
+        if (spd_u < 40)  spd_u = 40;
+        if (spd_u > 400) spd_u = 400;
+        if (ttl > 150u)  ttl = 150u;
+    }
 
     /* Alternate left/right gun points from DROB v2 (Q13.3 -> Q16.16 via << 13). */
     if (def) {
@@ -3934,14 +4430,24 @@ static void fire_robot_weapon(d64_robot_t *r, const d64_rob_def_t *def,
         aim = dir_fallback;
 
     rs = spawn_shot_ex(SHOT_OWNER_ROBOT, kind, wp_id, muzzle, aim, r->seg, dmg, D64_I2F(spd_u), ttl, splash, homing);
-    if (rs)
+    if (rs) {
         rs->src_rob_type = r->type;
+        if (kind == D64_SHOT_PHOENIX)
+            rs->bounces_left = 2u;
+        if (is_mine)
+            rs->arm_ticks = 30u;
+    }
     spawn_fx_ex(muzzle, r->seg, 4u, 3u, D64_SPR_MUZZLE, D64_FX_TRANSLUCENT);
     if (r->flash_ticks < 18u)
         r->flash_ticks = 18u;
-    if (kind == D64_SHOT_CONCUSSION || kind == D64_SHOT_HOMING ||
-        kind == D64_SHOT_SMART || kind == D64_SHOT_MEGA ||
-        kind == D64_SHOT_EARTHSHAKER || kind == D64_SHOT_SMART_MINE) {
+    if (is_mine) {
+        emit_sfx(D64_SFX_PROX, SHOT_OWNER_ROBOT, muzzle);
+    } else if (kind == D64_SHOT_GAUSS) {
+        emit_sfx(D64_SFX_VULCAN, SHOT_OWNER_ROBOT, muzzle);
+    } else if (kind == D64_SHOT_CONCUSSION || kind == D64_SHOT_HOMING ||
+               kind == D64_SHOT_SMART || kind == D64_SHOT_MEGA ||
+               kind == D64_SHOT_FLASH || kind == D64_SHOT_MERCURY ||
+               kind == D64_SHOT_EARTHSHAKER) {
         emit_sfx(D64_SFX_MISSILE, SHOT_OWNER_ROBOT, muzzle);
     } else {
         emit_sfx(D64_SFX_ROBOT_LASER, SHOT_OWNER_ROBOT, muzzle);
@@ -4053,6 +4559,7 @@ static void detonate_shot(const d64_level_view_t *lvl, d64_shot_t *sh, d64_vec3 
     }
     if (kind == D64_SHOT_FLASH) {
         uint16_t ri;
+        unsigned p;
         for (ri = 0u; ri < gs->nrobots; ++ri) {
             d64_robot_t *bot = &gs->robots[ri];
             int32_t dx, dy, dz;
@@ -4066,6 +4573,35 @@ static void detonate_shot(const d64_level_view_t *lvl, d64_shot_t *sh, d64_vec3 
                 bot->blind_ticks = 90u; /* 3.0 s stun */
                 bot->burst_left = 0u;
             }
+        }
+        /* Blind alive players within 80 u with LOS (enemy Flash or PvP Flash). */
+        for (p = 0u; p < gs->player_count; ++p) {
+            d64_ship_t *pl = &gs->players[p];
+            int32_t dx, dy, dz, dist;
+            int64_t d2;
+            uint16_t ft;
+            if (!pl->alive)
+                continue;
+            if (owner < gs->player_count) {
+                if (p == owner)
+                    continue;
+                if (gs->match.mode == D64_MODE_COOP && !(gs->match.flags & D64_MATCH_FRIENDLY_FIRE))
+                    continue;
+                if (gs->match.mode == D64_MODE_TEAM_ANARCHY && pl->team == gs->players[owner].team)
+                    continue;
+            }
+            dx = D64_F2I(pl->pos.x - det_pos.x);
+            dy = D64_F2I(pl->pos.y - det_pos.y);
+            dz = D64_F2I(pl->pos.z - det_pos.z);
+            d2 = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+            if (d2 >= 80LL * 80LL)
+                continue;
+            if (!d64_los_clear(lvl, gs, seg, det_pos, pl->seg, pl->pos))
+                continue;
+            dist = (int32_t)d64_isqrt64((uint64_t)d2);
+            ft = (uint16_t)(45u + ((uint32_t)(80 - dist) * 30u) / 80u);
+            if (pl->flash_ticks < ft)
+                pl->flash_ticks = ft;
         }
     }
     if (kind == D64_SHOT_SMART || kind == D64_SHOT_SMART_MINE || kind == D64_SHOT_EARTHSHAKER) {
@@ -4359,7 +4895,14 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                 des_vel.y = d64_fix_mul(pdir.y, D64_I2F(28));
                 des_vel.z = d64_fix_mul(pdir.z, D64_I2F(28));
             }
-            (void)step_robot_motion(lvl, r, des_vel);
+            {
+                d64_cross_log_t gcross;
+                uint8_t ci;
+                gcross.count = 0u;
+                (void)step_robot_motion_ex(lvl, r, des_vel, &gcross);
+                for (ci = 0u; ci < gcross.count; ++ci)
+                    fire_flythrough_triggers(lvl, gcross.seg[ci], gcross.side[ci], 0u, r->pos, 0);
+            }
             continue;
         }
 
@@ -4709,7 +5252,17 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
             if (!(active_start & ((uint64_t)1u << s_idx)) || !sh->active)
                 continue;
             if (sh->ttl == 0u) {
-                sh->active = 0u;
+                if (!sh->stuck &&
+                    (sh->splash > 0u ||
+                     sh->kind == D64_SHOT_SMART ||
+                     sh->kind == D64_SHOT_PROX ||
+                     sh->kind == D64_SHOT_SMART_MINE ||
+                     sh->kind == D64_SHOT_EARTHSHAKER ||
+                     sh->kind == D64_SHOT_FLASH)) {
+                    detonate_shot(lvl, sh, sh->pos);
+                } else {
+                    sh->active = 0u;
+                }
                 continue;
             }
             sh->ttl--;
@@ -4786,6 +5339,21 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                         if (dx * dx + dy * dy + dz * dz <= trig_r2) {
                             damage_player_impulse(sh->owner, sh->owner, sh->damage, (d64_vec3){ 0, 0, 0 }, 1);
                             detonate_shot(lvl, sh, sh->pos);
+                        }
+                    }
+                } else {
+                    /* Robot-owned Prox Bombs (W51) & Smart Mines (W53) detonate when player enters radius. */
+                    unsigned p;
+                    for (p = 0u; p < gs->player_count; ++p) {
+                        int32_t dx, dy, dz;
+                        if (!gs->players[p].alive) continue;
+                        dx = D64_F2I(sh->pos.x - gs->players[p].pos.x);
+                        dy = D64_F2I(sh->pos.y - gs->players[p].pos.y);
+                        dz = D64_F2I(sh->pos.z - gs->players[p].pos.z);
+                        if (dx * dx + dy * dy + dz * dz <= trig_r2) {
+                            damage_player_impulse(p, SHOT_OWNER_ROBOT, sh->damage, (d64_vec3){ 0, 0, 0 }, 1);
+                            detonate_shot(lvl, sh, sh->pos);
+                            break;
                         }
                     }
                 }
@@ -4882,57 +5450,166 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                     for (c = 0u; c < s->coll_count; ++c) {
                         const d64_coll_tri_t *ct = &lvl->coll[s->coll_first + c];
                         if (plane_dist_q14(ct->n, ct->d, sh->pos) < 0) {
+                            uint8_t hit_side = (uint8_t)(ct->side_flags & 7u);
+                            int hit_sw = check_shot_hit_side(lvl, sh->seg, hit_side, prev_pos, sh->owner);
                             if (sh->kind == D64_SHOT_FLARE) {
                                 sh->pos   = prev_pos;
                                 sh->stuck = 1u;
                                 sh->vel   = (d64_vec3){ 0, 0, 0 };
-                                emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
-                            } else if (sh->bounces_left > 0u) {
-                                /* Phoenix Cannon wall bounce: v' = v - 2*(v.n)*n */
+                                if (!hit_sw)
+                                    emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                            } else {
+                                int do_bounce = (sh->bounces_left > 0u);
                                 d64_vec3 n_fix = {
                                     (d64_fix)ct->n[0] << 2,
                                     (d64_fix)ct->n[1] << 2,
                                     (d64_fix)ct->n[2] << 2
                                 };
-                                d64_fix vn = d64_vec3_dot(sh->vel, n_fix);
-                                if (vn < 0) {
-                                    d64_fix two_vn = vn * 2;
-                                    sh->vel.x -= d64_fix_mul(n_fix.x, two_vn);
-                                    sh->vel.y -= d64_fix_mul(n_fix.y, two_vn);
-                                    sh->vel.z -= d64_fix_mul(n_fix.z, two_vn);
+                                if (do_bounce && sh->kind == D64_SHOT_GUIDED) {
+                                    /* Guided missile: 1 glancing wall bounce (dot > -1/6), direct hit detonates. */
+                                    d64_vec3 vdir = d64_vec3_norm(sh->vel);
+                                    if (d64_vec3_dot(vdir, n_fix) <= -10922) {
+                                        sh->bounces_left = 0u;
+                                        do_bounce = 0;
+                                    }
                                 }
-                                sh->pos.x = prev_pos.x + (n_fix.x >> 2);
-                                sh->pos.y = prev_pos.y + (n_fix.y >> 2);
-                                sh->pos.z = prev_pos.z + (n_fix.z >> 2);
-                                sh->bounces_left--;
-                                spawn_fx_ex(prev_pos, sh->seg, 6u, 4u, D64_SPR_SPARK_1, D64_FX_TRANSLUCENT);
-                                emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
-                            } else {
-                                int broke = check_break_panels(lvl, sh->seg, prev_pos, 14, sh->owner);
-                                if (!broke && sh->splash == 0u)
+                                if (do_bounce) {
+                                    d64_fix vn = d64_vec3_dot(sh->vel, n_fix);
+                                    if (vn < 0) {
+                                        d64_fix two_vn = vn * 2;
+                                        sh->vel.x -= d64_fix_mul(n_fix.x, two_vn);
+                                        sh->vel.y -= d64_fix_mul(n_fix.y, two_vn);
+                                        sh->vel.z -= d64_fix_mul(n_fix.z, two_vn);
+                                    }
+                                    sh->pos.x = prev_pos.x + (n_fix.x >> 2);
+                                    sh->pos.y = prev_pos.y + (n_fix.y >> 2);
+                                    sh->pos.z = prev_pos.z + (n_fix.z >> 2);
+                                    sh->bounces_left--;
+                                    spawn_fx_ex(prev_pos, sh->seg, 6u, 4u, D64_SPR_SPARK_1, D64_FX_TRANSLUCENT);
                                     emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
-                                detonate_shot(lvl, sh, prev_pos);
+                                } else {
+                                    if (!hit_sw && sh->splash == 0u)
+                                        emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                                    detonate_shot(lvl, sh, prev_pos);
+                                }
                             }
                             hit = 1;
                             break;
                         }
                     }
                     if (hit) break;
-                    /* Robot shots also stop on closed/blocking doors! */
-                    if (sh->owner == SHOT_OWNER_ROBOT) {
-                        for (c = 0u; c < s->portal_count; ++c) {
-                            const d64_portal_t *pt = &lvl->portals[s->portal_first + c];
-                            if (d64_door_blocks(gs, pt->door_idx) &&
-                                plane_dist_q14(pt->plane_n, pt->plane_d, sh->pos) < 0) {
-                                if (sh->splash == 0u)
+                    /* Blocking portals (doors, closed/blastable walls, forcefields, portal switches):
+                     * checked for BOTH player shots and robot shots inside the substep loop! */
+                    for (c = 0u; c < s->portal_count; ++c) {
+                        const d64_portal_t *pt = &lvl->portals[s->portal_first + c];
+                        if (!d64_door_blocks(gs, pt->door_idx))
+                            continue;
+                        if (plane_dist_q14(pt->plane_n, pt->plane_d, sh->pos) < 0) {
+                            d64_door_t *dr = (pt->door_idx < gs->ndoors) ? &gs->doors[pt->door_idx] : NULL;
+                            d64_vec3 n_fix = {
+                                (d64_fix)pt->plane_n[0] << 2,
+                                (d64_fix)pt->plane_n[1] << 2,
+                                (d64_fix)pt->plane_n[2] << 2
+                            };
+                            if (sh->owner < gs->player_count) {
+                                int hit_sw = check_shot_hit_side(lvl, sh->seg, pt->side, prev_pos, sh->owner);
+                                /* Energy weapons (not matter, not flares) bounce off active forcefields! */
+                                if (dr && is_active_forcefield(dr) && !sh->is_matter &&
+                                    sh->kind != D64_SHOT_FLARE) {
+                                    d64_fix vn = d64_vec3_dot(sh->vel, n_fix);
+                                    if (vn < 0) {
+                                        d64_fix two_vn = vn * 2;
+                                        sh->vel.x -= d64_fix_mul(n_fix.x, two_vn);
+                                        sh->vel.y -= d64_fix_mul(n_fix.y, two_vn);
+                                        sh->vel.z -= d64_fix_mul(n_fix.z, two_vn);
+                                    }
+                                    sh->pos.x = prev_pos.x + (n_fix.x >> 2);
+                                    sh->pos.y = prev_pos.y + (n_fix.y >> 2);
+                                    sh->pos.z = prev_pos.z + (n_fix.z >> 2);
+                                    sh->ttl = (sh->ttl > 15u) ? (uint16_t)(sh->ttl - 15u) : 0u;
+                                    spawn_fx_ex(prev_pos, sh->seg, 6u, 5u, D64_SPR_SPARK_3, D64_FX_TRANSLUCENT);
                                     emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
-                                detonate_shot(lvl, sh, prev_pos);
-                                hit = 1;
-                                break;
+                                    hit = 1;
+                                    break;
+                                }
+                                if (dr && dr->wall_type == D64_WALL_BLASTABLE) {
+                                    dr->hp = (int16_t)(dr->hp - sh->damage);
+                                    if (dr->hp <= 0) {
+                                        dr->state     = 2u;
+                                        dr->open_frac = 30u;
+                                        gs->doors_opened++;
+                                        emit_sfx(D64_SFX_EXPLODE, sh->owner, prev_pos);
+                                        spawn_fx(prev_pos, sh->seg, 12u, 12u);
+                                        d64_game_notify("WALL DESTROYED!");
+                                    } else {
+                                        emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                                    }
+                                } else if (dr && dr->wall_type == D64_WALL_DOOR) {
+                                    (void)try_open_door(dr, &gs->players[sh->owner], sh->owner);
+                                }
+                                if (sh->kind == D64_SHOT_FLARE) {
+                                    sh->pos   = prev_pos;
+                                    sh->stuck = 1u;
+                                    sh->vel   = (d64_vec3){ 0, 0, 0 };
+                                    if (!hit_sw)
+                                        emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                                } else {
+                                    int do_bounce = (sh->bounces_left > 0u);
+                                    if (do_bounce && sh->kind == D64_SHOT_GUIDED) {
+                                        d64_vec3 vdir = d64_vec3_norm(sh->vel);
+                                        if (d64_vec3_dot(vdir, n_fix) <= -10922) {
+                                            sh->bounces_left = 0u;
+                                            do_bounce = 0;
+                                        }
+                                    }
+                                    if (do_bounce) {
+                                        d64_fix vn = d64_vec3_dot(sh->vel, n_fix);
+                                        if (vn < 0) {
+                                            d64_fix two_vn = vn * 2;
+                                            sh->vel.x -= d64_fix_mul(n_fix.x, two_vn);
+                                            sh->vel.y -= d64_fix_mul(n_fix.y, two_vn);
+                                            sh->vel.z -= d64_fix_mul(n_fix.z, two_vn);
+                                        }
+                                        sh->pos.x = prev_pos.x + (n_fix.x >> 2);
+                                        sh->pos.y = prev_pos.y + (n_fix.y >> 2);
+                                        sh->pos.z = prev_pos.z + (n_fix.z >> 2);
+                                        sh->bounces_left--;
+                                        spawn_fx_ex(prev_pos, sh->seg, 6u, 4u, D64_SPR_SPARK_1, D64_FX_TRANSLUCENT);
+                                        emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                                    } else {
+                                        if (!hit_sw && sh->splash == 0u &&
+                                            (!dr || dr->wall_type != D64_WALL_BLASTABLE))
+                                            emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                                        detonate_shot(lvl, sh, prev_pos);
+                                    }
+                                }
+                            } else {
+                                /* Robot shot hitting closed portal: Phoenix W44/W45 bounces while bounces_left > 0. */
+                                if (sh->bounces_left > 0u) {
+                                    d64_fix vn = d64_vec3_dot(sh->vel, n_fix);
+                                    if (vn < 0) {
+                                        d64_fix two_vn = vn * 2;
+                                        sh->vel.x -= d64_fix_mul(n_fix.x, two_vn);
+                                        sh->vel.y -= d64_fix_mul(n_fix.y, two_vn);
+                                        sh->vel.z -= d64_fix_mul(n_fix.z, two_vn);
+                                    }
+                                    sh->pos.x = prev_pos.x + (n_fix.x >> 2);
+                                    sh->pos.y = prev_pos.y + (n_fix.y >> 2);
+                                    sh->pos.z = prev_pos.z + (n_fix.z >> 2);
+                                    sh->bounces_left--;
+                                    spawn_fx_ex(prev_pos, sh->seg, 6u, 4u, D64_SPR_SPARK_1, D64_FX_TRANSLUCENT);
+                                    emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                                } else {
+                                    if (sh->splash == 0u)
+                                        emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
+                                    detonate_shot(lvl, sh, prev_pos);
+                                }
                             }
+                            hit = 1;
+                            break;
                         }
-                        if (hit) break;
                     }
+                    if (hit) break;
                 }
 
                 /* Weapon shots can shoot & detonate active Proximity Bombs! */
@@ -4963,7 +5640,7 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                 }
 
                 if (sh->owner < gs->player_count) {
-                    uint16_t r_idx, d_idx;
+                    uint16_t r_idx;
                     for (r_idx = 0u; r_idx < gs->nrobots; ++r_idx) {
                         d64_robot_t *bot = &gs->robots[r_idx];
                         int32_t dx, dy, dz, hit_r;
@@ -5012,7 +5689,15 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                             dz = D64_F2I(sh->pos.z - gs->players[p].pos.z);
                             if (dx * dx + dy * dy + dz * dz < 9 * 9) {
                                 d64_vec3 hdir = d64_vec3_norm(sh->vel);
-                                damage_player_impulse(p, sh->owner, sh->damage, hdir, 1);
+                                int16_t pdmg = sh->damage;
+                                if (gs->match.mode != D64_MODE_COOP) {
+                                    if (sh->kind == D64_SHOT_HELIX)
+                                        pdmg = (int16_t)((pdmg * 3 + 2) / 4);
+                                    else if (sh->kind == D64_SHOT_PHOENIX)
+                                        pdmg = (int16_t)((pdmg * 3 + 2) / 5);
+                                    if (pdmg < 1) pdmg = 1;
+                                }
+                                damage_player_impulse(p, sh->owner, pdmg, hdir, 1);
                                 if (sh->persistent) {
                                     sh->last_hit_r = (uint8_t)(0x80u | p);
                                     spawn_fx_ex(prev_pos, sh->seg, 12u, 6u,
@@ -5022,54 +5707,6 @@ static void tick_robots_and_shots(const d64_level_view_t *lvl)
                                     hit = 1;
                                     break;
                                 }
-                            }
-                        }
-                    }
-                    if (hit) break;
-                    /* Player shot -> blastable wall / unlocked door / D1+D2 switch triggers. */
-                    for (d_idx = 0u; d_idx < gs->ndoors; ++d_idx) {
-                        d64_door_t *dr = &gs->doors[d_idx];
-                        int32_t dx, dy, dz;
-                        int blocks = d64_door_blocks(gs, (uint8_t)d_idx);
-                        int is_sw = (dr->trig_kind == D64_TRIG_OPEN_DOORS ||
-                                     dr->trig_kind == D64_TRIG_UNLOCK_OPEN ||
-                                     dr->trig_kind == D64_TRIG_CLOSE_DOOR ||
-                                     dr->trig_kind == D64_TRIG_LIGHT_TOGGLE);
-                        if (!blocks && dr->state != 3u && !is_sw) continue;
-                        if (dr->seg0 != sh->seg && dr->seg1 != sh->seg) continue;
-                        dx = D64_F2I(sh->pos.x) - dr->center[0];
-                        dy = D64_F2I(sh->pos.y) - dr->center[1];
-                        dz = D64_F2I(sh->pos.z) - dr->center[2];
-                        if (dx * dx + dy * dy + dz * dz < 15 * 15) {
-                            if (is_sw)
-                                fire_door_trigger(lvl, dr, sh->owner, sh->pos);
-                            if (blocks || dr->state == 3u) {
-                                if (dr->wall_type == D64_WALL_BLASTABLE) {
-                                    dr->hp = (int16_t)(dr->hp - sh->damage);
-                                    if (dr->hp <= 0) {
-                                        dr->state     = 2u;
-                                        dr->open_frac = 30u;
-                                        gs->doors_opened++;
-                                        emit_sfx(D64_SFX_EXPLODE, sh->owner, sh->pos);
-                                        spawn_fx(sh->pos, sh->seg, 12u, 12u);
-                                        d64_game_notify("WALL DESTROYED!");
-                                    } else {
-                                        emit_sfx(D64_SFX_HIT, sh->owner, sh->pos);
-                                    }
-                                } else {
-                                    if (sh->splash == 0u)
-                                        emit_sfx(D64_SFX_HIT, sh->owner, prev_pos);
-                                    (void)try_open_door(dr, &gs->players[sh->owner], sh->owner);
-                                }
-                                if (sh->kind == D64_SHOT_FLARE) {
-                                    sh->pos   = prev_pos;
-                                    sh->stuck = 1u;
-                                    sh->vel   = (d64_vec3){ 0, 0, 0 };
-                                } else {
-                                    detonate_shot(lvl, sh, prev_pos);
-                                }
-                                hit = 1;
-                                break;
                             }
                         }
                     }
@@ -5564,7 +6201,7 @@ int d64_game_save_pack(const d64_level_view_t *lvl, const d64_game_state_t *st,
     n_mc = (st->nmatcens > D64_MAX_MATCENS) ? (uint8_t)D64_MAX_MATCENS : st->nmatcens;
 
     need = 64u + (uint32_t)pcount * 88u + 116u + (uint32_t)n_rob * 16u +
-           (uint32_t)n_it * 10u + (uint32_t)n_dr * 4u + (uint32_t)n_mc * 4u;
+           (uint32_t)n_it * 10u + (uint32_t)n_dr * 4u + (uint32_t)n_mc * 4u + 32u;
     if (cap < need + 4u)
         return -1;
 
@@ -5581,7 +6218,7 @@ int d64_game_save_pack(const d64_level_view_t *lvl, const d64_game_state_t *st,
     buf[11] = state_flags;
     save_put32(buf + 12, st->tick);
     save_put32(buf + 16, st->countdown_ticks);
-    save_put32(buf + 20, st->panel_broken_mask);
+    memcpy(buf + 20, st->panel_broken, 4u);
     save_put16(buf + 24, st->robots_total);
     save_put16(buf + 26, st->robots_destroyed);
     save_put16(buf + 28, st->hostages_total);
@@ -5701,11 +6338,13 @@ int d64_game_save_pack(const d64_level_view_t *lvl, const d64_game_state_t *st,
         const d64_door_t *d = &st->doors[i];
         uint8_t *b = buf + off;
         uint8_t ofrac = d->open_frac > 31u ? 31u : d->open_frac;
+        uint16_t hp12 = (d->hp > 0) ? ((d->hp > 4095) ? 4095u : (uint16_t)d->hp) : 0u;
+        uint16_t wt_hp = (uint16_t)(((uint16_t)(d->wall_type & 0x0fu) << 12) | hp12);
         b[0] = (uint8_t)((d->state & 3u) |
                          ((d->trig_fired ? 1u : 0u) << 2) |
                          ((ofrac & 31u) << 3));
         b[1] = d->key_flags;
-        save_put16(b + 2, (uint16_t)d->hp);
+        save_put16(b + 2, wt_hp);
         off += 4u;
     }
 
@@ -5719,6 +6358,15 @@ int d64_game_save_pack(const d64_level_view_t *lvl, const d64_game_state_t *st,
         off += 4u;
     }
 
+    /* 8. Trigger Disabled (8 B = 64 bits) & Full Panel Broken Bitset (24 B = 192 bits) */
+    for (uint16_t ti = 0u; ti < D64_MAX_TRIGGERS; ++ti) {
+        if (st->trig_disabled[ti])
+            buf[off + (ti >> 3)] |= (uint8_t)(1u << (ti & 7u));
+    }
+    off += 8u;
+    memcpy(buf + off, st->panel_broken, sizeof(st->panel_broken));
+    off += 24u;
+
     *out_len = off;
     return 0;
 }
@@ -5729,7 +6377,7 @@ int d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32
     uint8_t lvl_idx, diff, mp_mode, pcount, state_flags, n_mc;
     uint16_t n_rob, n_it, n_dr, plen, i;
     uint16_t robots_total, robots_destroyed, hostages_total, hostages_rescued;
-    uint32_t tick, countdown_ticks, panel_broken_mask, need, off;
+    uint32_t tick, countdown_ticks, need, off;
 
     if (!lvl || !lvl->loaded || !buf || len < 64u)
         return -1;
@@ -5743,7 +6391,6 @@ int d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32
     state_flags       = buf[11];
     tick              = d64_be32(buf + 12);
     countdown_ticks   = d64_be32(buf + 16);
-    panel_broken_mask = d64_be32(buf + 20);
     robots_total      = d64_be16(buf + 24);
     robots_destroyed  = d64_be16(buf + 26);
     hostages_total    = d64_be16(buf + 28);
@@ -5763,7 +6410,7 @@ int d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32
         return -1;
 
     need = 64u + (uint32_t)pcount * 88u + 116u + (uint32_t)n_rob * 16u +
-           (uint32_t)n_it * 10u + (uint32_t)n_dr * 4u + (uint32_t)n_mc * 4u;
+           (uint32_t)n_it * 10u + (uint32_t)n_dr * 4u + (uint32_t)n_mc * 4u + 32u;
     if (need > len || plen != need)
         return -1;
 
@@ -5777,7 +6424,8 @@ int d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32
 
     gs->tick              = tick;
     gs->countdown_ticks   = countdown_ticks;
-    gs->panel_broken_mask = panel_broken_mask;
+    memset(gs->panel_broken, 0, sizeof(gs->panel_broken));
+    memcpy(gs->panel_broken, buf + 20, 4u);
     gs->reactor_destroyed = (state_flags & 1u) ? 1u : 0u;
     gs->has_reactor       = (state_flags & 2u) ? 1u : 0u;
     gs->has_boss          = (state_flags & 4u) ? 1u : 0u;
@@ -5939,7 +6587,14 @@ int d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32
             if (d->open_frac > 30u)
                 d->open_frac = 30u;
             d->key_flags   = b[1];
-            d->hp          = (int16_t)d64_be16(b + 2);
+            {
+                uint16_t wt_hp = d64_be16(b + 2);
+                uint8_t wt = (uint8_t)((wt_hp >> 12) & 0x0fu);
+                if (wt >= D64_WALL_BLASTABLE && wt <= D64_WALL_CLOAKED)
+                    d->wall_type = wt;
+                d->hp = (int16_t)(wt_hp & 0x0fffu);
+                update_door_see_through(lvl, d);
+            }
             if (d->state == 2u && (d->key_flags & D64_DOOR_FLAG_AUTO))
                 d->close_timer = 150u;
             else
@@ -5959,6 +6614,13 @@ int d64_game_save_unpack(const d64_level_view_t *lvl, const uint8_t *buf, uint32
         }
         off += 4u;
     }
+
+    /* 8. Trigger Disabled (8 B) & Full Panel Broken Bitset (24 B) */
+    for (uint16_t ti = 0u; ti < D64_MAX_TRIGGERS; ++ti)
+        gs->trig_disabled[ti] = (buf[off + (ti >> 3)] & (uint8_t)(1u << (ti & 7u))) ? 1u : 0u;
+    off += 8u;
+    memcpy(gs->panel_broken, buf + off, sizeof(gs->panel_broken));
+    off += 24u;
 
     return 0;
 }

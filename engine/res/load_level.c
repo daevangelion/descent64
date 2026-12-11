@@ -83,6 +83,8 @@ static void fixup_level_endian(uint8_t *buf)
     h->npanels = sw16(h->npanels);
     h->off_matcens = sw32(h->off_matcens);
     h->off_panels = sw32(h->off_panels);
+    h->ntriggers = sw16(h->ntriggers);
+    h->off_triggers = sw32(h->off_triggers);
     {
         d64_exit_exterior_t *ex = &h->exit_ext;
         ex->valid = sw16(ex->valid);
@@ -218,6 +220,20 @@ static void fixup_level_endian(uint8_t *buf)
             pn[i].dest_mat = sw16(pn[i].dest_mat);
             for (int k = 0; k < 3; ++k)
                 pn[i].center[k] = sws16(pn[i].center[k]);
+        }
+    }
+
+    if (h->ntriggers > 0u) {
+        d64_trig_spawn_t *tr = (d64_trig_spawn_t *)(buf + h->off_triggers);
+        for (uint32_t i = 0; i < h->ntriggers; ++i) {
+            tr[i].src_seg       = sw16(tr[i].src_seg);
+            tr[i].src_door_idx  = sw16(tr[i].src_door_idx);
+            tr[i].src_panel_idx = sw16(tr[i].src_panel_idx);
+            tr[i].dest_mat      = sw16(tr[i].dest_mat);
+            for (int k = 0; k < 3; ++k)
+                tr[i].src_center[k] = sws16(tr[i].src_center[k]);
+            for (unsigned k = 0u; k < D64_MAX_TRIG_LINKS; ++k)
+                tr[i].targets[k] = sw16(tr[i].targets[k]);
         }
     }
 }
@@ -388,6 +404,7 @@ static uint32_t load_level(uint32_t idx)
     g_res_level.doors = (const d64_door_spawn_t *)(lvl_buf + h->off_doors);
     g_res_level.matcens = (h->nmatcens > 0u) ? (const d64_matcen_spawn_t *)(lvl_buf + h->off_matcens) : NULL;
     g_res_level.panels = (h->npanels > 0u) ? (const d64_panel_t *)(lvl_buf + h->off_panels) : NULL;
+    g_res_level.triggers = (h->ntriggers > 0u) ? (const d64_trig_spawn_t *)(lvl_buf + h->off_triggers) : NULL;
     g_res_level.tex_hdr = th;
     g_res_level.tex_entries = (const d64_tex_entry_t *)(tex_buf + sizeof(*th));
     g_res_level.tex_base = tex_buf;

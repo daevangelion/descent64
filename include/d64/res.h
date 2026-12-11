@@ -32,6 +32,7 @@ typedef struct {
     const d64_door_spawn_t  *doors;
     const d64_matcen_spawn_t *matcens;
     const d64_panel_t       *panels;
+    const d64_trig_spawn_t  *triggers;
     const d64_tex_hdr_t     *tex_hdr;
     const d64_tex_entry_t   *tex_entries;
     const uint8_t           *tex_base;

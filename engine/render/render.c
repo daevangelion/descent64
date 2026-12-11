@@ -474,10 +474,14 @@ static void submit_modified_parts(const d64_level_view_t *lvl, uint16_t part_fir
 static uint16_t resolve_batch_material(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                                        uint16_t batch_idx, uint16_t default_mat)
 {
-    if (gs->panel_broken_mask != 0u && lvl->panels && lvl->hdr->npanels > 0u) {
+    if (lvl->panels && lvl->hdr->npanels > 0u) {
         uint16_t np = lvl->hdr->npanels > D64_MAX_PANELS ? D64_MAX_PANELS : lvl->hdr->npanels;
         for (uint16_t pi = 0u; pi < np; ++pi) {
-            if ((gs->panel_broken_mask & (1u << pi)) && lvl->panels[pi].batch_idx == batch_idx)
+            if ((pi & 7u) == 0u && gs->panel_broken[pi >> 3] == 0u) {
+                pi = (uint16_t)(pi + 7u);
+                continue;
+            }
+            if (d64_panel_is_broken(gs, pi) && lvl->panels[pi].batch_idx == batch_idx)
                 return lvl->panels[pi].dest_mat;
         }
     }
@@ -634,8 +638,11 @@ void d64_render_view(const d64_level_view_t *lvl, const d64_game_state_t *gs,
     /* Multi-frame WallAnims cutout doors, blastable walls, animated fans/grates, forcefields & cloaked walls. */
     for (uint16_t d = 0; d < gs->ndoors; ++d) {
         const d64_door_t *dr = &gs->doors[d];
-        int is_ff = ((dr->d2_flags & D64_DOOR_FLAG_FORCEFIELD) != 0u && dr->state == 0u);
-        int is_clk = ((dr->d2_flags & D64_DOOR_FLAG_CLOAKED) != 0u && dr->state == 0u);
+        int is_ff = ((dr->d2_flags & D64_DOOR_FLAG_FORCEFIELD) != 0u &&
+                     dr->wall_type == D64_WALL_CLOSED && dr->state == 0u);
+        int is_clk = ((dr->d2_flags & D64_DOOR_FLAG_CLOAKED) != 0u &&
+                      (dr->wall_type == D64_WALL_CLOSED || dr->wall_type == D64_WALL_CLOAKED) &&
+                      dr->state == 0u);
         if (dr->wall_type == D64_WALL_OPEN || dr->wall_type == D64_WALL_OVERLAY)
             continue;
         if (dr->wall_type == D64_WALL_BLASTABLE && dr->state == 2u)
