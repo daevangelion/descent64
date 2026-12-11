@@ -192,7 +192,12 @@ All N64 hardware rendering & display features are runtime-configurable via `g_d6
 8. **Wave 2 Option Fields Reserved & Persisted Now (`g_d64_opts`)**:
    - `uint8_t decals_on;` (default `1u`: `ON` / `OFF`)
    - `uint8_t emissive_on;` (default `1u`: `ON` / `OFF`)
-   - `uint8_t pip_mode;` (default `1u`: `0 = OFF`, `1 = GUIDED`, `2 = REAR+GUIDED`)
+   - `uint8_t pip_mode;` (default `1u`: `0 = OFF`, `1 = MISSILE`, `2 = REAR+MSL`)
+     - When `pip_mode >= 1u`, live 3D PIP camera tracks player-fired missiles in priority order:
+       1. Active player-owned `D64_SHOT_GUIDED` (green border `0x2fe9u`, label `"GUIDED"`).
+       2. Most recently fired active player-owned homing missile (`D64_SHOT_HOMING`, `D64_SHOT_MEGA`, or `D64_SHOT_MERCURY`, selected by highest remaining `ttl`; gold border `0xffe1u` for `HOMING` / `MERCURY`, orange-red `0xfba1u` for `MEGA`, matching label `"HOMING"` / `"MEGA"` / `"MERCURY"`).
+       3. When `pip_mode == 2u` and no tracked missile is in flight, falls back to Player 1 Rear-View mirror (cyan border `0x07ffu`, label `"REAR"`).
+     - Missile PIP cameras interpolate their world position using the current sub-tick interpolation factor (`s_interp_q8`) and suppress rendering the tracked missile's own shot index (`d64_render_set_pip_shot(int shot_idx)`) so its mesh/exhaust never blocks the nose-cam, and overlay a subtle center aiming reticle inside the PIP viewport.
    - All 10 video/render toggles are exposed in the **`VIDEO / RENDER`** sub-screen (both Front-End and Pause Menu) and persisted in SRAM `dst[12..21]`.
 
 

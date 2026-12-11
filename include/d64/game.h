@@ -141,7 +141,7 @@ typedef struct {
     uint8_t widescreen;   /* 0=4:3, 1=16:9 */
     uint8_t decals_on;    /* 0=OFF, 1=ON (default 1) */
     uint8_t emissive_on;  /* 0=OFF, 1=ON (default 1) */
-    uint8_t pip_mode;     /* 0=OFF, 1=GUIDED (default 1), 2=REAR+GUIDED */
+    uint8_t pip_mode;     /* 0=OFF, 1=MISSILE (default 1), 2=REAR+MSL */
 } d64_options_t;
 
 typedef struct {

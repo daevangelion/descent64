@@ -18,6 +18,7 @@ static d64_vis_set_t s_vis;
 static uint8_t s_seg_vis_flags[D64_MAX_SEGS];
 static uint8_t s_interp_q8;
 static uint8_t s_pip_pass;
+static int     s_pip_skip_shot = -1;
 
 void d64_render_set_interp(uint8_t q8)
 {
@@ -32,6 +33,11 @@ void d64_render_set_pip_pass(int is_pip)
 int d64_render_is_pip_pass(void)
 {
     return (int)s_pip_pass;
+}
+
+void d64_render_set_pip_shot(int shot_idx)
+{
+    s_pip_skip_shot = shot_idx;
 }
 
 static d64_vec3 interp_vel_pos(d64_vec3 pos, d64_vec3 vel)
@@ -1320,6 +1326,8 @@ static void render_world_internal(const d64_level_view_t *lvl, const d64_game_st
         const d64_shot_t *sh = &gs->shots[i];
         d64_mat3 sm;
         d64_vec3 spos;
+        if (s_pip_skip_shot >= 0 && (int)i == s_pip_skip_shot)
+            continue;
         if (!sh->active || sh->seg >= lvl->hdr->nsegs || !s_seg_vis_flags[sh->seg])
             continue;
         if (sh->kind == D64_SHOT_VULCAN || sh->wp_id == 11u)
@@ -1540,8 +1548,14 @@ void d64_render_world_ex(const d64_level_view_t *lvl, const d64_game_state_t *gs
                          const d64_ship_t *cam, const d64_gpu_viewport_t *vp,
                          d64_vis_set_t *vis_out)
 {
+    d64_ship_t interp_cam;
     if (!lvl || !lvl->loaded || !gs || !cam || !vp)
         return;
+    if (s_pip_skip_shot >= 0 && s_interp_q8 > 0u) {
+        interp_cam = *cam;
+        interp_cam.pos = interp_vel_pos(cam->pos, cam->vel);
+        cam = &interp_cam;
+    }
     render_world_internal(lvl, gs, cam, -1, vp, vis_out);
 }
 

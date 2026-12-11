@@ -768,7 +768,7 @@ static void front_draw(void)
     };
     static const char *vi_names[3]     = { "OFF", "DEDITHER", "AA+DEDITHER" };
     static const char *dither_names[3] = { "OFF", "BAYER", "MAGIC" };
-    static const char *pip_names[3]    = { "OFF", "GUIDED", "REAR+GUIDED" };
+    static const char *pip_names[3]    = { "OFF", "MISSILE", "REAR+MSL" };
     static const char *mp_names[3]     = { "1P CAMPAIGN", "2P CO-OP SPLIT", "2P ANARCHY SPLIT" };
     static const char *diff_names[5] = { "TRAINEE", "ROOKIE", "HOTSHOT", "ACE", "INSANE" };
     static const uint16_t brf_cols[3] = { 0x2fe9u, 0xdedbu, 0xffe1u };

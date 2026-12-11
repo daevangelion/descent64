@@ -2771,6 +2771,50 @@ static int verify_polish_features(const d64_level_view_t *lvl)
             d64_gpu_frame_end(&pip_cnt);
             if (pip_vis.count < 1u || pip_vis.count > 24u || pip_cnt.triangles < 4u)
                 pip_ok = 0;
+
+            /* Also verify Homing missile PIP camera with self-skip & sub-tick interpolation. */
+            {
+                const int shot_idx = 0;
+                d64_shot_t *msl = &mut->shots[shot_idx];
+                memset(msl, 0, sizeof(*msl));
+                msl->active = 1u;
+                msl->owner  = 0u;
+                msl->kind   = D64_SHOT_HOMING;
+                msl->wp_id  = 15u;
+                msl->homing = 1u;
+                msl->ttl    = 120u;
+                msl->seg    = p0->seg;
+                msl->pos    = p0->pos;
+                msl->vel    = (d64_vec3){
+                    d64_fix_mul(p0->orient.f.x, D64_I2F(90)),
+                    d64_fix_mul(p0->orient.f.y, D64_I2F(90)),
+                    d64_fix_mul(p0->orient.f.z, D64_I2F(90))
+                };
+
+                memset(&pip_cam, 0, sizeof(pip_cam));
+                pip_cam.pos   = msl->pos;
+                pip_cam.vel   = msl->vel;
+                pip_cam.seg   = msl->seg;
+                pip_cam.alive = 1u;
+                d64_mat3_from_fwd(&pip_cam.orient, msl->vel);
+
+                memset(&pip_vis, 0, sizeof(pip_vis));
+                memset(&pip_cnt, 0, sizeof(pip_cnt));
+                d64_render_set_interp(128u);
+                d64_gpu_frame_begin(0x0841u, 1);
+                d64_render_view(lvl, mut, 0u, &full_vp, NULL);
+                d64_gpu_clear_rect(216, 22, 96, 64, 0x0001u, 1, 1);
+                d64_render_set_pip_pass(1);
+                d64_render_set_pip_shot(shot_idx);
+                d64_render_world_ex(lvl, mut, &pip_cam, &pip_vp, &pip_vis);
+                d64_render_set_pip_shot(-1);
+                d64_render_set_pip_pass(0);
+                d64_gpu_frame_end(&pip_cnt);
+                d64_render_set_interp(0u);
+                msl->active = 0u;
+                if (pip_vis.count < 1u || pip_vis.count > 24u || pip_cnt.triangles < 4u)
+                    pip_ok = 0;
+            }
         }
     }
 

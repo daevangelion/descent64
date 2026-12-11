@@ -37,6 +37,7 @@ void d64_portal_walk(const d64_level_view_t *lvl, const d64_game_state_t *gs,
 void d64_render_set_interp(uint8_t q8);
 void d64_render_set_pip_pass(int is_pip);
 int  d64_render_is_pip_pass(void);
+void d64_render_set_pip_shot(int shot_idx);
 
 void d64_render_world_ex(const d64_level_view_t *lvl, const d64_game_state_t *gs,
                          const d64_ship_t *cam, const d64_gpu_viewport_t *vp,

@@ -85,7 +85,7 @@ static void draw_pause_overlay(uint8_t cursor, uint8_t sub_mode, uint8_t slot_cu
         };
         static const char *vi_names[3]     = { "OFF", "DEDITHER", "AA+DEDITHER" };
         static const char *dither_names[3] = { "OFF", "BAYER", "MAGIC" };
-        static const char *pip_names[3]    = { "OFF", "GUIDED", "REAR+GUIDED" };
+        static const char *pip_names[3]    = { "OFF", "MISSILE", "REAR+MSL" };
         static const char *labels[10] = {
             "RESOLUTION", "ASPECT", "TEX FILTER", "VI FILTER", "RDP DITHER",
             "RDP AA", "DEPTH FOG", "BLAST DECALS", "EMISSIVE GLOW", "PIP CAMERA"
@@ -986,7 +986,9 @@ static void render_interactive_1p(const d64_level_view_t *lvl, const d64_game_st
     d64_gpu_viewport_t vp = { 0, 0, (int16_t)sw, (int16_t)sh };
     uint16_t clear_col;
     d64_ship_t pip_cam;
-    int pip_kind = 0; /* 0 = none, 1 = GUIDED, 2 = REAR */
+    int pip_shot_idx = -1;
+    uint16_t pip_bcol = 0u;
+    const char *pip_lbl = NULL;
 
     memset(&local, 0, sizeof(local));
     memset(&vis, 0, sizeof(vis));
@@ -996,19 +998,51 @@ static void render_interactive_1p(const d64_level_view_t *lvl, const d64_game_st
                     : 0x0841u;
 
     if (gs && !gs->exit_seq_active && g_d64_opts.pip_mode >= 1u) {
+        int guided_idx = -1;
+        int homing_idx = -1;
+        uint16_t best_ttl = 0u;
         for (unsigned i = 0u; i < D64_MAX_SHOTS; ++i) {
             const d64_shot_t *shot = &gs->shots[i];
-            if (shot->active && shot->owner == 0u && shot->kind == D64_SHOT_GUIDED) {
-                memset(&pip_cam, 0, sizeof(pip_cam));
-                pip_cam.pos   = shot->pos;
-                pip_cam.seg   = shot->seg;
-                pip_cam.alive = 1u;
-                d64_mat3_from_fwd(&pip_cam.orient, shot->vel);
-                pip_kind = 1;
+            if (!shot->active || shot->owner != 0u)
+                continue;
+            if (shot->kind == D64_SHOT_GUIDED) {
+                guided_idx = (int)i;
                 break;
             }
+            if (shot->kind == D64_SHOT_HOMING || shot->kind == D64_SHOT_MEGA ||
+                shot->kind == D64_SHOT_MERCURY) {
+                if (homing_idx < 0 || shot->ttl > best_ttl) {
+                    homing_idx = (int)i;
+                    best_ttl   = shot->ttl;
+                }
+            }
         }
-        if (pip_kind == 0 && g_d64_opts.pip_mode == 2u && gs->players[0].alive) {
+        pip_shot_idx = (guided_idx >= 0) ? guided_idx : homing_idx;
+        if (pip_shot_idx >= 0) {
+            const d64_shot_t *shot = &gs->shots[pip_shot_idx];
+            memset(&pip_cam, 0, sizeof(pip_cam));
+            pip_cam.pos   = shot->pos;
+            pip_cam.vel   = shot->vel;
+            pip_cam.seg   = shot->seg;
+            pip_cam.alive = 1u;
+            if (shot->vel.x != 0 || shot->vel.y != 0 || shot->vel.z != 0)
+                d64_mat3_from_fwd(&pip_cam.orient, shot->vel);
+            else
+                pip_cam.orient = gs->players[0].orient;
+            if (shot->kind == D64_SHOT_GUIDED) {
+                pip_bcol = 0x2fe9u;
+                pip_lbl  = "GUIDED";
+            } else if (shot->kind == D64_SHOT_MEGA) {
+                pip_bcol = 0xfba1u;
+                pip_lbl  = "MEGA";
+            } else if (shot->kind == D64_SHOT_MERCURY) {
+                pip_bcol = 0xffe1u;
+                pip_lbl  = "MERCURY";
+            } else {
+                pip_bcol = 0xffe1u;
+                pip_lbl  = "HOMING";
+            }
+        } else if (g_d64_opts.pip_mode == 2u && gs->players[0].alive) {
             const d64_ship_t *p0 = &gs->players[0];
             memset(&pip_cam, 0, sizeof(pip_cam));
             pip_cam.pos      = p0->pos;
@@ -1017,7 +1051,8 @@ static void render_interactive_1p(const d64_level_view_t *lvl, const d64_game_st
             pip_cam.orient.f = (d64_vec3){ -p0->orient.f.x, -p0->orient.f.y, -p0->orient.f.z };
             pip_cam.orient.r = (d64_vec3){ -p0->orient.r.x, -p0->orient.r.y, -p0->orient.r.z };
             pip_cam.orient.u = p0->orient.u;
-            pip_kind = 2;
+            pip_bcol         = 0x07ffu;
+            pip_lbl          = "REAR";
         }
     }
 
@@ -1026,7 +1061,7 @@ static void render_interactive_1p(const d64_level_view_t *lvl, const d64_game_st
     local.vis_segs = vis.count;
     local.portals_culled = vis.portals_culled;
 
-    if (pip_kind != 0) {
+    if (pip_lbl != NULL) {
         d64_gpu_viewport_t pip_vp;
         pip_vp.x = (int16_t)((216 * sw) / (int)D64_WIDTH);
         pip_vp.y = (int16_t)((22  * sh) / (int)D64_HEIGHT);
@@ -1034,20 +1069,26 @@ static void render_interactive_1p(const d64_level_view_t *lvl, const d64_game_st
         pip_vp.h = (int16_t)((64  * sh) / (int)D64_HEIGHT);
         d64_gpu_clear_rect(216, 22, 96, 64, 0x0001u, 1, 1);
         d64_render_set_pip_pass(1);
+        d64_render_set_pip_shot(pip_shot_idx);
         d64_render_world_ex(lvl, gs, &pip_cam, &pip_vp, NULL);
+        d64_render_set_pip_shot(-1);
         d64_render_set_pip_pass(0);
     }
 
     d64_render_hud_1p(gs, &local);
 
-    if (pip_kind != 0) {
-        uint16_t bcol = (pip_kind == 1) ? 0x2fe9u : 0x07ffu;
-        const char *lbl = (pip_kind == 1) ? "GUIDED" : "REAR";
-        d64_gpu_2d_fill(215, 21, 98, 1, bcol);
-        d64_gpu_2d_fill(215, 86, 98, 1, bcol);
-        d64_gpu_2d_fill(215, 21, 1, 66, bcol);
-        d64_gpu_2d_fill(312, 21, 1, 66, bcol);
-        d64_font_draw(218, 23, 1, bcol, lbl);
+    if (pip_lbl != NULL) {
+        d64_gpu_2d_fill(215, 21, 98, 1, pip_bcol);
+        d64_gpu_2d_fill(215, 86, 98, 1, pip_bcol);
+        d64_gpu_2d_fill(215, 21, 1, 66, pip_bcol);
+        d64_gpu_2d_fill(312, 21, 1, 66, pip_bcol);
+        if (pip_shot_idx >= 0) {
+            d64_gpu_2d_fill(260, 54, 3, 1, pip_bcol);
+            d64_gpu_2d_fill(266, 54, 3, 1, pip_bcol);
+            d64_gpu_2d_fill(264, 50, 1, 3, pip_bcol);
+            d64_gpu_2d_fill(264, 56, 1, 3, pip_bcol);
+        }
+        d64_font_draw(218, 23, 1, pip_bcol, pip_lbl);
     }
 
     d64_gpu_frame_end(&local.gpu);
