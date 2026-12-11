@@ -2677,7 +2677,8 @@ static void fire_fusion_release(const d64_level_view_t *lvl, d64_ship_t *sh, uns
     if (b_r) b_r->persistent = 1u;
     if (gs->player_count > 1u) {
         d64_vec3 fwd_off = ship_local_point(sh, 0, 0, D64_I2F(4));
-        spawn_fx_ex(fwd_off, sh->seg, 4u, 3u, D64_SPR_MUZZLE, D64_FX_TRANSLUCENT);
+        spawn_fx_ex(fwd_off, sh->seg, 4u, 3u, D64_SPR_MUZZLE,
+                    (uint8_t)(D64_FX_TRANSLUCENT | D64_FX_HIDE_VIEW(p)));
     }
     sh->vel.x -= d64_fix_mul(sh->orient.f.x, recoil);
     sh->vel.y -= d64_fix_mul(sh->orient.f.y, recoil);
@@ -3045,7 +3046,8 @@ static void fire_primary(const d64_level_view_t *lvl, d64_ship_t *sh, unsigned p
         wpn_sfx = (is_super || lvl_idx >= 2u) ? D64_SFX_LASER_HI : D64_SFX_LASER;
     }
     if (gs->player_count > 1u)
-        spawn_fx_ex(fwd_off, sh->seg, 4u, 3u, D64_SPR_MUZZLE, D64_FX_TRANSLUCENT);
+        spawn_fx_ex(fwd_off, sh->seg, 4u, 3u, D64_SPR_MUZZLE,
+                    (uint8_t)(D64_FX_TRANSLUCENT | D64_FX_HIDE_VIEW(p)));
     sh->shots_fired++;
     emit_sfx(wpn_sfx, p, fwd_off);
     alert_robots_by_hops(lvl, sh->seg, sh->pos, 3u, 90, 1u, sh->seg);

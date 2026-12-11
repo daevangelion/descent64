@@ -223,6 +223,7 @@ typedef struct {
 
 #define D64_MAX_FX         32u
 #define D64_FX_TRANSLUCENT 1u
+#define D64_FX_HIDE_VIEW(p) ((uint8_t)(1u << (4u + ((p) & 3u))))
 #define D64_MAX_DECALS     32u
 #define D64_MAX_MATCENS    8u
 

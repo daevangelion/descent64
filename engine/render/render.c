@@ -1469,6 +1469,9 @@ static void render_world_internal(const d64_level_view_t *lvl, const d64_game_st
         const d64_fx_t *fx = &gs->fx[i];
         if (!fx->active || fx->seg >= lvl->hdr->nsegs || !s_seg_vis_flags[fx->seg])
             continue;
+        if (skip_player_idx >= 0 && skip_player_idx < 4 &&
+            (fx->flags & D64_FX_HIDE_VIEW((unsigned)skip_player_idx)) != 0u)
+            continue;
         unsigned slot = fx->spr_slot;
         if (!sb || !sb->loaded || slot >= sb->hdr->count)
             slot = D64_SPR_EXPLOSION;
